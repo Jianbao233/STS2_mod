@@ -8,9 +8,10 @@ project.godot.lock
 /ModListHider/
 /LoadOrderManager/
 /PVP_ParallelTurn/
+/AutoModSubscriber/
 /RefreshShop/
 /MerchantBlacklist/
-/MerchantBlacklist-customer/
+/MerchantBlacklist-*/
 /DimensionalTraveler/
 /PhoneticEnglish/
 /StandardSeedHost/
@@ -20,10 +21,13 @@ torelease/
 toRelease/
 
 # Build output
+bin/
+obj/
 release/
 .publish/
 releases/
 *.zip
+*.bundle
 dist/
 
 # IDE
@@ -38,6 +42,9 @@ __pycache__/
 *.pyo
 build/
 *.egg-info/
+
+# Local diagnostic output
+/logs/
 
 # Temporary planning workspace
 ErrorPopupHintPlan_0.103.2/
