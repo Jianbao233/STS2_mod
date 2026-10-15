@@ -45,7 +45,7 @@
 | **MerchantBlacklist** | `MerchantBlacklist\` | 本机商店遗物/药水黑名单过滤器。**独立 Git 仓库**。workspace `ShopBlacklist`（历史遗留） |
 | **MultiplayerTools** | `MultiplayerTools\` | 多人存档/角色模板/备份面板类工具。工坊 3747498878 |
 | **UpgradeBugRestore** | `UpgradeBugRestore\` | 恢复火堆升级多选 UI。工坊 3750854057 |
-| **ShopCatalog** | `ShopCatalog\` | 商店总览（私人定制，客户：南鸢离梦） |
+| **ShopCatalog** | `ShopCatalog\` | 商店总览（独立维护） |
 | **SharedConfig** | `SharedConfig\` | 共享配置框架库（非独立 mod），见其 README |
 
 **已废弃（2026-08-10 标注，明细以根 AGENTS.md 为准）**：`ControlPanel`、`HostPriority`、`RichPing`、`MP_PlayerManager_v1`、`MP_PlayerManager_v2`、`MP_SavePlayerRemover`、`MP_SaveSlotsNative`、`_废弃_Manifest格式修复`。废弃 README 均已在头部标注。
