@@ -1,6 +1,6 @@
 # MultiplayerTools 项目技术状态
 
-当前版本：0.3.2（2026-11-01），深青灰界面与模组角色适配已本地部署。
+当前版本为 0.4.0（2026-12-13）。编译基线为 v0.107.1，验证范围见 [0.4.0 记录](docs/VALIDATION_0.4.0.md)。
 
 ## 运行边界
 
@@ -10,7 +10,7 @@
 
 - MultiplayerToolsMain：游戏 ModInitializer，下一帧挂载输入和入口，避免重复初始化。
 - GameSaveCodec：游戏迁移链、角色工厂、完整 RunState 校验和二进制涂鸦转换器；保留未知 JSON，不调用游戏恢复/写盘接口。
-- PlayerOpsService：统一指纹事务、房主保护、ID 检查、玩家/历史/涂鸦操作。
+- PlayerOpsService：统一指纹事务、房主保护、ID 检查、玩家、历史、涂鸦与房间待发奖励操作。
 - SaveManagerHelper：跨平台扫描、gzip/JSON、精确数值、原子提交及自动备份。
 - SavePaths：识别完整平台/账户/[modded/]profileN 身份，拒绝越界和链接。
 - SaveBackupService：带身份与哈希的备份、严格恢复、撤销备份及提交异常回滚；旧备份身份不确定时禁止恢复。
@@ -32,6 +32,9 @@
 8. 配置和本地化不能散放到游戏递归扫描的 mods 包；本地化嵌入 DLL，配置位于用户数据区。
 9. Godot 的 Assembly.Location 可能为空，不能用它构造必需路径。
 10. CanvasLayer 必须入树；根节点处于 _Ready 子节点初始化阶段时不能再 AddChild，入口延后一帧。
+11. 进阶效果只对新角色调用一次。用临时 RunState 附着角色，按当前 API 选择原生 AscensionManager 构造函数。
+12. 手动备份沿用 v2。撤销副本使用 v3，Hashes 记录恢复前的内容，ExpectedCurrent 记录恢复后的预期内容，空串表示不存在。恢复前后都按实际涉及的文件检查。
+13. 原生弹窗脚本已由游戏程序集提供。若导出资源没有附带脚本路径文件，测试器根据程序集的 ScriptPathAttribute 挂载同名空目录项，仍需真实场景和原生控制器完成交互。
 
 ## 构建及证据
 
