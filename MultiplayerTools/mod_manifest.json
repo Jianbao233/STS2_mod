@@ -1,7 +1,7 @@
 {
   "id": "MultiplayerTools",
   "pck_name": "MultiplayerTools",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "name": "MultiplayerTools / 多人联机工具",
   "author": "@Bilibili我叫煎包",
   "description": "联机存档管理：玩家接管、复制或全新添加、删除、档位备份与恢复。主菜单 F1 打开。\nMultiplayer save management: take over, add/copy/remove players, profile backups and restore. Press F1 in the main menu.",
