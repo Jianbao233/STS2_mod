@@ -39,6 +39,7 @@ public partial class InstrumentPanel : Control
     private readonly Songs.SongPlayer _player;
     private readonly Net.InstrumentNet _net;
     private readonly Songs.PerformanceSession _session;
+    private CampfireStrip _campfire = null!;
     private OptionButton _instrumentPicker = null!;
     private OptionButton _sizePicker = null!;
     private HBoxContainer _songControls = null!, _practiceControls = null!, _recordRow = null!;
@@ -114,6 +115,7 @@ public partial class InstrumentPanel : Control
     private HSlider _syncSlider = null!;
     private Label _syncLabel = null!;
     private Button _recButton = null!;
+    private Button _shareRecording = null!;
     private Button _playRecButton = null!;
     private Label _recLabel = null!;
 
@@ -251,6 +253,14 @@ public partial class InstrumentPanel : Control
         // 设置页可以直接改布局；两个布局都使用自然音阶，与旧版五声音阶开关独立。
         if (_pad.Kind != ModSettings.Layout)
             SelectLayout(ModSettings.Layout, announce: false);
+        if (_pad.BaseMidi != LyreLayout.AnchorMidi(ModSettings.Octave))
+            SetOctave(ModSettings.Octave);
+        if (_instrumentPicker.Selected != InstrumentLibrary.IndexOf(ModSettings.InstrumentId))
+        {
+            _session.BeforeConfigurationChange();
+            ReleaseAllNotes();
+            SelectInstrument(ModSettings.InstrumentId, silent: true);
+        }
 
         if (ModSettings.Size != _appliedSize || ModSettings.UiScalePercent != _appliedScale)
         {
@@ -280,7 +290,8 @@ public partial class InstrumentPanel : Control
         if (_player.IsPlaying)
         {
             _progress.Value = _player.Progress;
-            UpdateLearnHints();
+            if (_session.EchoPlaying) _campfire.UpdateBeat(_pad);
+            else UpdateLearnHints();
             UpdateBeatLabel();
             if (_mode == Songs.PlayMode.Learn) UpdateScoreLabel();
         }
@@ -380,6 +391,7 @@ public partial class InstrumentPanel : Control
 
         PanelShader.ApplyToTree(_root);
         Styles.ApplyToTree(_root);
+        _campfire.ApplyTheme();
     }
 
     private void BuildHeader()
@@ -497,6 +509,8 @@ public partial class InstrumentPanel : Control
         _pad.SlotDown += OnPadSlotDown; _pad.SlotUp += OnPadSlotUp; _pad.SlotHovered += OnPadHovered;
         _pad.Configure(ModSettings.Layout, LyreLayout.AnchorMidi(ModSettings.Octave));
         _padWrap.AddChild(_pad);
+        _campfire = new CampfireStrip(_session, _ui, ToggleEcho, CopyEcho);
+        column.AddChild(_campfire);
         _infoRow = MakeRow(Fs(8)); column.AddChild(_infoRow);
         _readout = Styles.Label("♪", C.GoldHi, Fs(18)); _infoRow.AddChild(_readout);
         _readout.Visible = false;
@@ -504,7 +518,7 @@ public partial class InstrumentPanel : Control
         _scoreLabel = Styles.Label("", C.Gold, Fs(11)); _scoreLabel.Visible = false; _infoRow.AddChild(_scoreLabel);
         _ribbon = Styles.Label("", C.InkDim, Fs(10)); _ribbon.Visible = false; _infoRow.AddChild(_ribbon);
         _hintRow = MakeRow(Fs(8)); column.AddChild(_hintRow);
-        _hintLabel = Styles.Label(Localizer.Tr("键盘和鼠标都能弹；Esc 关闭"), C.InkDim, Fs(11));
+        _hintLabel = Styles.Label(Localizer.Pick("键盘或鼠标演奏 · Esc 收起", "Keyboard or mouse · Esc to collapse"), C.InkDim, Fs(11));
         _hintLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill; _hintRow.AddChild(_hintLabel);
         _beatLabel = Styles.Label("", C.Gold, Fs(11)); _hintRow.AddChild(_beatLabel);
         _songInfo = Styles.Label("", C.InkFaint, Fs(10)); _songInfo.ClipText = true; _songInfo.Visible = false; column.AddChild(_songInfo);
@@ -538,10 +552,13 @@ public partial class InstrumentPanel : Control
         {
             var captured = card;
             string label = card.Action == QuickStartAction.Demo ? Localizer.Pick("听一句示范", "Listen first")
-                : card.Action == QuickStartAction.Guided ? Localizer.Pick("带我弹一句", "Guide my first phrase") : Localizer.Tr("自由弹");
+                : card.Action == QuickStartAction.Guided ? Localizer.Pick("带我弹一句", "Guide my first phrase")
+                : Localizer.Pick("篝火回响 · 四音成曲", "Campfire Echo · Four notes");
             var button = new Button { Text = label, FocusMode = FocusModeEnum.None, SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 CustomMinimumSize = new Vector2(0, Fs(28)), TooltipText = Localizer.Tr(card.Description) };
             button.AddThemeFontSizeOverride("font_size", Fs(11)); Styles.StyleButton(button);
+            if (card.Action == QuickStartAction.Free)
+                button.TooltipText = Localizer.Pick("随手弹四个音，再点「听回响」", "Play four notes, then choose Play echo");
             button.Pressed += () => StartQuickStart(captured); actions.AddChild(button); _quickStartButtons.Add(button);
         }
         _quickStartPanel.Visible = ModSettings.Size != PanelSize.Mini && !ModSettings.CompletedQuickStart; column.AddChild(_quickStartPanel);
@@ -554,9 +571,11 @@ public partial class InstrumentPanel : Control
         {
             _quickStartGuided = false;
             ModSettings.CompletedQuickStart = true;
+            ToggleRecording(false);
             SetMode(Songs.PlayMode.Free);
             SyncQuickStartVisibility();
-            UpdateStatus(Localizer.Pick("自由弹：先试试琴键，再挑一个喜欢的音色", "Try the keys, then choose a sound you like"));
+            string keys = ModSettings.Layout == LyreKind.Sky15 ? "Y I P K" : "Z C B A";
+            UpdateStatus(Localizer.Pick($"试试 {keys}，再点「听回响」", $"Try {keys}, then choose Play echo"));
             return;
         }
 
@@ -679,6 +698,7 @@ public partial class InstrumentPanel : Control
             _metroBeat = 0;
             _metroNext = NowSeconds();
             UpdateMetroLabel();
+            SyncModeChrome();
         };
         row.AddChild(_metroToggle);
 
@@ -777,11 +797,16 @@ public partial class InstrumentPanel : Control
         _recButton = new Button { Text = Localizer.Tr(_recordingOn ? "■ 停止录音" : "● 录音"), ToggleMode = true, ButtonPressed = _recordingOn, FocusMode = FocusModeEnum.None };
         _recButton.Toggled += ToggleRecording; _recordRow.AddChild(_recButton);
         _playRecButton = MakeSmallButton("▶ 回放录音"); _playRecButton.Pressed += ReplayRecording; _recordRow.AddChild(_playRecButton);
-        var share = MakeSmallButton("复制演奏码"); share.Pressed += CopyPerformanceCode; _recordRow.AddChild(share);
-        var paste = MakeSmallButton("导入演奏码"); paste.Pressed += PastePerformanceCode; _recordRow.AddChild(paste);
+        _shareRecording = MakeSmallButton(Localizer.Pick("复制录音码", "Copy recording"));
+        _shareRecording.Pressed += CopyPerformanceCode;
+        _recordRow.AddChild(_shareRecording);
         _recLabel = Styles.Label("", C.InkDim, Fs(10)); _recLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill; _recordRow.AddChild(_recLabel);
+        _recLabel.ClipText = true;
+        var paste = MakeSmallButton(Localizer.Pick("导入演奏码", "Import code")); paste.Pressed += PastePerformanceCode; _recordRow.AddChild(paste);
+        paste.TooltipText = Localizer.Pick("导入会替换当前录音，请先复制要保留的录音码", "Import replaces your recording. Copy it first to keep it.");
         foreach (var control in _recordRow.GetChildren())
-            if (control is Button button) { button.AddThemeFontSizeOverride("font_size", Fs(10)); Styles.StyleButton(button); }
+            if (control is Button button)
+                button.CustomMinimumSize = new Vector2(Fs(button == _recButton ? 82 : 100), Fs(26));
         UpdateRecLabel();
     }
 
@@ -879,6 +904,7 @@ public partial class InstrumentPanel : Control
         }
 
         _session.NoteOn(midi);
+        if (_mode == Songs.PlayMode.Free && !_recordingOn) _campfire.NewNote();
 
         _slotMidi[slot] = midi;
         _midiSlot[midi] = slot;
@@ -892,8 +918,9 @@ public partial class InstrumentPanel : Control
             ModSettings.FirstNotePlayed = true;
             ModSettings.SeenWelcome = true;
             if (_quickStartLead != null)
-                _quickStartLead.Text = Localizer.Pick("继续练一段，完成后引导会自动收起", "Play one guided phrase and this panel will go away");
-            UpdateStatus(Localizer.Pick("第一声已经响了，继续随手弹吧", "Your first note is in — keep playing"));
+                _quickStartLead.Text = Localizer.Pick("自由弹时，四个音就能写一首小曲", "In free play, four notes make a song");
+            if (_mode != Songs.PlayMode.Free || !ModSettings.CompletedQuickStart)
+                UpdateStatus(Localizer.Pick("第一声已经响了，继续随手弹吧", "Your first note is in — keep playing"));
         }
 
         if (_recordingOn) UpdateRecLabel();
@@ -1002,6 +1029,7 @@ public partial class InstrumentPanel : Control
 
         _session.BeforeConfigurationChange();
         ReleaseAllNotes();
+        _session.Echo.Clear();
         ModSettings.Octave = octave;
         BroadcastState();
         RebuildPad();
@@ -1009,6 +1037,7 @@ public partial class InstrumentPanel : Control
 
         if (_octaveSlider != null && Mathf.Abs(_octaveSlider.Value - octave) > 0.5) _octaveSlider.Value = octave;
         if (_octaveLabel != null) _octaveLabel.Text = "C" + octave;
+        _campfire.Refresh();
     }
 
     // =====================================================================
@@ -1039,11 +1068,13 @@ public partial class InstrumentPanel : Control
 
         _session.BeforeConfigurationChange();
         ReleaseAllNotes();
+        _session.Echo.Clear();
         ModSettings.Layout = kind;
         RebuildPad();
         RefreshSongList();
         UpdateSongInfo();
 
+        _campfire.Refresh();
         if (announce)
             UpdateStatus(Localizer.Pick($"已切换布局：{Localizer.LayoutName(kind)}", $"Layout: {Localizer.LayoutName(kind)}"));
     }
@@ -1110,17 +1141,21 @@ public partial class InstrumentPanel : Control
 
     private void SyncModeChrome()
     {
+        bool campfire = _mode == Songs.PlayMode.Free && !_recordingOn;
+        _campfire.Visible = campfire;
+        if (campfire) _campfire.Refresh();
+        _hintRow.Visible = !campfire || _metroOn;
         if (_songControls != null) _songControls.Visible = _mode != Songs.PlayMode.Free;
         if (_practiceControls != null) _practiceControls.Visible = _mode == Songs.PlayMode.Learn;
         if (_progress != null) _progress.Visible = _mode != Songs.PlayMode.Free;
         if (_recordRow != null) _recordRow.Visible = _mode == Songs.PlayMode.Free || _recording.Count > 0;
         if (_infoRow != null) _infoRow.Visible = _mode == Songs.PlayMode.Learn;
         if (_scoreLabel != null) _scoreLabel.Visible = _mode == Songs.PlayMode.Learn && (_player.IsPlaying || _player.LastJudge != null);
-        if (_songInfo != null) _songInfo.Visible = _player.IsPlaying;
+        if (_songInfo != null) _songInfo.Visible = _player.IsPlaying && !campfire;
         if (_hintLabel != null && _mode != Songs.PlayMode.Learn)
-            _hintLabel.Text = _mode == Songs.PlayMode.Free ? Localizer.Tr("键盘和鼠标都能弹；Esc 关闭")
+            _hintLabel.Text = _mode == Songs.PlayMode.Free ? Localizer.Pick("键盘或鼠标演奏 · Esc 收起", "Keyboard or mouse · Esc to collapse")
                 : Localizer.Pick("选一首曲子，听一段示范", "Pick a song and listen");
-        if (_pad != null && _mode != Songs.PlayMode.Learn) _pad.SetHints(-1,-1);
+        if (_pad != null && _mode != Songs.PlayMode.Learn && !_session.EchoPlaying) _pad.SetHints(-1,-1);
     }
 
     private void Toggle() => SetPanelVisible(!PanelOpen);
@@ -1161,7 +1196,6 @@ public partial class InstrumentPanel : Control
         _pad.CustomMinimumSize = new Vector2(0, PadHeightFor(size));
         _pad.SizeFlagsVertical = _advScroll.Visible ? SizeFlags.Fill : SizeFlags.ExpandFill;
 
-        SyncModeChrome();
         if (_statusLabel != null) _statusLabel.Visible = !mini && _statusLabel.Text.Length > 0;
         if (_advScroll != null) _advScroll.CustomMinimumSize = new Vector2(0, Fs(mini ? 84 : 150));
 
@@ -1177,6 +1211,7 @@ public partial class InstrumentPanel : Control
             _window.Position = new Vector2(Mathf.Max(12f, (vp.X - tw) * 0.5f), Mathf.Max(12f, (vp.Y - h) * 0.42f));
 
         RebuildPad();
+        SyncModeChrome();
     }
 
     private int RowHeightFor(PanelSize size) => size switch
@@ -1188,7 +1223,7 @@ public partial class InstrumentPanel : Control
 
     private int PadHeightFor(PanelSize size) => RowHeightFor(size) * 3 + (size == PanelSize.Mini ? Fs(4) : Fs(6)) * 2;
 
-    private int MiniHeight(PanelSize size) => PadHeightFor(size) + Fs(270);
+    private int MiniHeight(PanelSize size) => PadHeightFor(size) + Fs(310);
 
     private float AdvExtra(PanelSize size) => size == PanelSize.Mini ? Fs(110) : Fs(190);
 
@@ -1518,7 +1553,11 @@ public partial class InstrumentPanel : Control
     private void SelectInstrument(string id, bool silent = false)
     {
         id = InstrumentLibrary.Get(id).Id;
-        if (ModSettings.InstrumentId != id) _session.BeforeConfigurationChange();
+        if (ModSettings.InstrumentId != id)
+        {
+            _session.BeforeConfigurationChange();
+            ReleaseAllNotes();
+        }
         ModSettings.InstrumentId = id;
         if (_instrumentPicker != null) _instrumentPicker.Select(InstrumentLibrary.IndexOf(id));
 
@@ -1589,6 +1628,8 @@ public partial class InstrumentPanel : Control
         _session.BeforeConfigurationChange();
         ReleaseAllNotes();
 
+        if (ModSettings.Octave != p.Octave || ModSettings.Data.Layout != p.Layout)
+            _session.Echo.Clear();
         ModSettings.InstrumentId = p.InstrumentId;
         ModSettings.Octave = p.Octave;
         ModSettings.Layout = p.Layout == "Genshin21" ? LyreKind.Genshin21 : LyreKind.Sky15;
@@ -1604,6 +1645,7 @@ public partial class InstrumentPanel : Control
         if (_octaveSlider != null) _octaveSlider.Value = ModSettings.Octave;
         if (_octaveLabel != null) _octaveLabel.Text = "C" + ModSettings.Octave;
         SelectInstrument(p.InstrumentId, silent: true);
+        _campfire.Refresh();
         RefreshInstrumentButtons();
 
         UpdateStatus(Localizer.Pick($"已载入预设 {slot + 1}：{p.Name}", $"Preset {slot + 1}: {p.Name}"));
@@ -1668,6 +1710,32 @@ public partial class InstrumentPanel : Control
         SyncModeButtons(); SyncModeChrome(); UpdateSongInfo(); UpdateRecLabel();
     }
 
+    private void ToggleEcho()
+    {
+        if (_session.EchoPlaying) { _session.StopPlayback(); return; }
+        if (!_session.Echo.Ready || _recordingOn || _mode != Songs.PlayMode.Free) return;
+        ReleaseAllNotes();
+        ModSettings.CompletedQuickStart = true;
+        SyncQuickStartVisibility();
+        UpdateStatus("");
+        _session.PlayEcho();
+    }
+
+    private void CopyEcho()
+    {
+        if (!TryEncodeEcho(out var code, out var error))
+        {
+            UpdateStatus(error);
+            return;
+        }
+        DisplayServer.ClipboardSet(code);
+        UpdateStatus(Localizer.Pick("回响已复制 · 发给朋友，导入后点「回放录音」", "Echo copied · friends can import the code and click Replay"));
+    }
+
+    private bool TryEncodeEcho(out string code, out string error)
+        => PerformanceCode.TryEncode(_session.Echo.Arrangement?.Notes, ModSettings.InstrumentId,
+            ModSettings.Data.Layout, ModSettings.Octave, out code, out error);
+
     private void CopyPerformanceCode()
     {
         ToggleRecording(false);
@@ -1705,6 +1773,7 @@ public partial class InstrumentPanel : Control
     private void UpdateRecLabel()
     {
         if (_recLabel == null) return;
+        _shareRecording.Visible = _playRecButton.Visible = _recording.Count > 0 && !_recordingOn;
         if (_session.Recorder.HasError) { _recLabel.Text = _session.Recorder.LastError; return; }
         _recLabel.Text = _recordingOn
             ? Localizer.Pick($"已录 {_recording.Count} 音", $"recording · {_recording.Count} notes")
@@ -1851,7 +1920,7 @@ public partial class InstrumentPanel : Control
         foreach (var peer in _session.Audience.Peers.Values)
         {
             if (shown++ >= 6) break;
-            string label = peer.Name + (string.IsNullOrEmpty(peer.SongName) ? "" : " · " + peer.SongName);
+            string label = peer.Name + (string.IsNullOrEmpty(peer.SongName) ? "" : " · " + Localizer.Tr(peer.SongName));
             var btn = new Button { Text = label, ToggleMode = true, ButtonPressed = peer.Muted,
                 FocusMode = FocusModeEnum.None, ClipText = true,
                 CustomMinimumSize = new Vector2(Fs(100), Fs(25)),
@@ -1994,10 +2063,10 @@ public partial class InstrumentPanel : Control
         foreach (var peer in _session.Audience.Peers.Values)
         {
             if (!peer.Playing) continue;
-            text = "♪ " + peer.Name + (string.IsNullOrEmpty(peer.SongName) ? "" : " · " + peer.SongName);
+            text = "♪ " + peer.Name + (string.IsNullOrEmpty(peer.SongName) ? "" : " · " + Localizer.Tr(peer.SongName));
             break;
         }
-        if (text.Length == 0 && _player.IsPlaying) text = "♪ " + (_player.Current?.Name ?? Localizer.Tr("演奏"));
+        if (text.Length == 0 && _player.IsPlaying) text = "♪ " + Localizer.Tr(_player.Current?.Name ?? "演奏");
         if (text.Length == 0 && NowSeconds() < _statusUntil && _statusLabel != null) text = _statusLabel.Text;
         _listenerTitle.Text = text;
         _listenerStrip.Visible = !PanelOpen && text.Length > 0;
@@ -2268,6 +2337,89 @@ public partial class InstrumentPanel : Control
         ReplayRecording();
         return selected != null && ReferenceEquals(selected, _loadedSong) && _player.IsPlaying &&
             _player.Current?.Name == "Recording" && _songInfo.Text.StartsWith(Localizer.Pick("我的录音", "Recording"));
+    }
+
+    internal void SelfTestEcho(Action<bool, string> check, bool sky)
+    {
+        if (!sky)
+        {
+            HandleKey(new InputEventKey { PhysicalKeycode = Key.U, Pressed = true });
+            HandleKey(new InputEventKey { PhysicalKeycode = Key.U });
+            check(!_player.IsPlaying, "a fresh note interrupts echo");
+        }
+        Strings.ForcedLanguage = "zh_CN";
+        SetMode(Songs.PlayMode.Free, false);
+        SetOctave(4);
+        SelfTestConfigure(PanelSize.Standard, sky, sky ? "guzheng" : "harp");
+        if (sky)
+        {
+            _session.Echo.Clear();
+            ModSettings.CompletedQuickStart = false;
+            ModSettings.FirstNotePlayed = false;
+            SetMode(Songs.PlayMode.Auto, false);
+        }
+        RebuildUi();
+        if (sky)
+        {
+            var shortcut = _quickStartButtons.Find(button => button.Text.Contains("篝火回响"));
+            check(shortcut?.IsVisibleInTree() == true && !_campfire.Visible, "echo shortcut offered to returning auto-play user");
+            shortcut?.EmitSignal(BaseButton.SignalName.Pressed);
+            check(_mode == Songs.PlayMode.Free && !_quickStartPanel.Visible, "echo shortcut enters free play");
+        }
+        _session.SetEchoStyle(sky ? Songs.EchoStyle.Embers : Songs.EchoStyle.Sparks);
+        check(_campfire.Visible && _campfire.Play.Disabled && _campfire.Copy.Disabled &&
+            _session.Echo.Motif.Count == 0, "echo waits for manual input after layout changes");
+        var previous = _loadedSong;
+        var recorded = _recording[0];
+        foreach (var key in sky ? new[] { Key.Y, Key.I, Key.P, Key.K } : new[] { Key.A, Key.D, Key.G, Key.Q })
+        {
+            HandleKey(new InputEventKey { PhysicalKeycode = key, Pressed = true });
+            HandleKey(new InputEventKey { PhysicalKeycode = key, Pressed = true, Echo = true });
+            HandleKey(new InputEventKey { PhysicalKeycode = key });
+            if (sky && key == Key.Y)
+                check(_statusLabel.Text.Contains("Y I P K"), "first key preserves echo example");
+        }
+        check(!_campfire.Play.Disabled && !_campfire.Copy.Disabled && PanelOpen &&
+            _session.Echo.Motif.Count == 4 && _session.Echo.Motif[0] == (sky ? 60 : 72) &&
+            _session.Echo.Motif[3] == (sky ? 72 : 84), "four physical keys include Sky P, ignore repeats");
+        _campfire.Play.EmitSignal(BaseButton.SignalName.Pressed);
+        check(_session.EchoPlaying && _mode == Songs.PlayMode.Free && _player.Mode == Songs.PlayMode.Auto &&
+            _player.Current?.Notes.Count == (sky ? 32 : 39), "echo uses the chart player in free play");
+        check(TryEncodeEcho(out var code, out _) &&
+            PerformanceCode.TryDecode(code, out var notes, out var id, out var layout, out int octave, out _) &&
+            id == _player.InstrumentId && layout == ModSettings.Data.Layout && octave == 4 &&
+            notes.Count == _player.Current?.Notes.Count, "echo code carries selected timbre and notes");
+        SetPanelVisible(false);
+        check(_session.EchoPlaying, "collapsing keeps echo playing");
+        SetPanelVisible(true);
+        RebuildUi();
+        check(_session.EchoPlaying && _campfire.Play.Text == "停止" &&
+            ReferenceEquals(_loadedSong, previous) && _recording.Count == 1 && ReferenceEquals(recorded, _recording[0]),
+            "rebuilding keeps song selection, original recording and echo controls");
+    }
+
+    internal void SelfTestEchoPlaying(Action<bool, string> check)
+    {
+        check(_session.EchoPlaying && _player.ScheduledNotes > 0 &&
+            _campfire.IsVisibleInTree() && _campfire.Size.X <= _stage.Size.X + 1 &&
+            _window.GetGlobalRect().Encloses(_campfire.GetGlobalRect()), "echo visible and scheduling notes");
+        GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] echo layout={ModSettings.Layout} scheduled={_player.ScheduledNotes} " +
+            $"bar={_campfire.GetGlobalRect()} panel={_window.GetGlobalRect()}");
+    }
+
+    internal void SelfTestEchoFinished(Action<bool, string> check)
+    {
+        check(!_player.IsPlaying && _player.ScheduledNotes == 39 && _campfire.Play.Text == "听回响" &&
+            _session.Echo.Ready && _recording.Count == 1, "natural ending restores echo controls and original recording");
+        _campfire.Play.EmitSignal(BaseButton.SignalName.Pressed);
+        _campfire.Play.EmitSignal(BaseButton.SignalName.Pressed);
+        check(!_player.IsPlaying && _mode == Songs.PlayMode.Free, "echo stop button returns to free play");
+        ToggleRecording(true);
+        int pitch = _session.Echo.Motif[3];
+        NoteOn(_pad.MidiAt(1), 1);
+        NoteOff(_pad.MidiAt(1));
+        check(!_campfire.Visible && _recordingOn && _session.Echo.Motif[3] == pitch, "recording bypasses echo capture");
+        ToggleRecording(false);
     }
 
     public void SelfTestPlayDemo()

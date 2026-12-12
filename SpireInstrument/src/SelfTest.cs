@@ -98,8 +98,31 @@ internal static class SelfTest
             case 21: ShortSongStart(tree); break;
             case 22: ShortSongEnd(tree); break;
             case 23: ShotAdvanced(tree); break;
-            case 24: SessionProbe.Run(tree, Check, () => ShotListener(tree)); break;
+            case 24: SessionProbe.Run(tree, Check, () => ProbeEcho(tree)); break;
         }
+    }
+
+    private static void ProbeEcho(SceneTree tree)
+    {
+        var panel = Ui.PanelHost.Instance?.Panel;
+        if (panel == null) { Check(false, "echo panel missing"); Finish(tree); return; }
+        panel.SelfTestEcho(Check, sky: true);
+        Schedule(tree, 1.5, () =>
+        {
+            panel.SelfTestEchoPlaying(Check);
+            Capture(tree, "12_echo_sky");
+            panel.SelfTestEcho(Check, sky: false);
+            Schedule(tree, 4.2, () =>
+            {
+                panel.SelfTestEchoPlaying(Check);
+                Capture(tree, "13_echo_genshin");
+                Schedule(tree, 4.7, () =>
+                {
+                    panel.SelfTestEchoFinished(Check);
+                    ShotListener(tree);
+                });
+            });
+        });
     }
 
     private static void ShotListener(SceneTree tree)

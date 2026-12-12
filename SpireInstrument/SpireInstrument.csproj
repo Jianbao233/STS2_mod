@@ -9,9 +9,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
-    <Version>0.4.0</Version>
-    <FileVersion>0.4.0</FileVersion>
-    <AssemblyVersion>0.4.0</AssemblyVersion>
+    <Version>0.5.0</Version>
+    <FileVersion>0.5.0</FileVersion>
+    <AssemblyVersion>0.5.0</AssemblyVersion>
 
     <!-- 游戏参考程序集目录（默认＝本机在装游戏；换机或换分支时用 /p:Sts2DataDir=... 覆盖） -->
     <Sts2DataDir Condition="'$(Sts2DataDir)' == ''">F:\Steam\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64</Sts2DataDir>
@@ -28,6 +28,7 @@
   <ItemGroup>
     <!-- 离线自检工程不参与 mod 本体编译 -->
     <Compile Remove="tests\**\*.cs" />
+    <Compile Remove="preview\**\*.cs" />
     <None Remove="tests\**" />
   </ItemGroup>
 

@@ -1,23 +1,29 @@
-<# Isolated engine verification; Dummy audio, hidden real renderer for screenshots. #>
+<# Test the package already present under GameDir. Never build or deploy the mod from a verification run.
+   -SkipDeploy skips comparing this package with staging, e.g. for an archived package. #>
 [CmdletBinding()]
 param(
  [string]$GameDir='F:\Steam\steamapps\common\Slay the Spire 2',
  [int]$TimeoutSec=180, [switch]$SkipDeploy,[switch]$KeepMarker,[switch]$ShowLog,[switch]$Capture,
- [string]$Resolution='2560x1440',[string]$ShotDir='D:\A-Developing\tmp\spireinstrument-shots'
+ [ValidatePattern('^\d{3,5}x\d{3,5}$')][string]$Resolution='2560x1440',[string]$ShotDir='D:\A-Developing\tmp\spireinstrument-shots'
 )
 $ErrorActionPreference='Stop'
 $exe=Join-Path $GameDir 'SlayTheSpire2.exe'
 if(-not(Test-Path -LiteralPath $exe)){throw 'Game executable missing'}
 if(Get-Process -Name 'SlayTheSpire2' -ErrorAction SilentlyContinue){throw 'Game already running; existing processes will not be touched'}
-if(-not $SkipDeploy){& (Join-Path $PSScriptRoot 'build.ps1');if($LASTEXITCODE -ne 0){exit 1}}
-$expectedVersion=(Get-Content (Join-Path $PSScriptRoot 'mod_manifest.json') -Raw|ConvertFrom-Json).version
+foreach($file in 'SpireInstrument.dll','mod_manifest.json'){
+ $installed=Join-Path $GameDir "mods\SpireInstrument\$file"
+ if(-not(Test-Path -LiteralPath $installed -PathType Leaf)){throw "Test package missing: $installed"}
+ $stagedFile=Join-Path $PSScriptRoot "torelease\$file"
+ if(-not $SkipDeploy -and (Test-Path -LiteralPath $stagedFile) -and (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $stagedFile).Hash){
+  throw "Test package differs from staging: $file. Prepare the intended -GameDir or use -SkipDeploy to test it as-is."
+ }
+}
+$expectedVersion=(Get-Content (Join-Path $GameDir 'mods\SpireInstrument\mod_manifest.json') -Raw|ConvertFrom-Json).version
 $runDir=Join-Path $ShotDir 'run'
 $appData=Join-Path $runDir 'Roaming'
 $tempData=Join-Path $runDir 'Temp'
 $saveDir=Join-Path $appData 'SlayTheSpire2\default\1'
 New-Item -ItemType Directory -Path $saveDir,$tempData -Force|Out-Null
-$sourceSettings=Join-Path $env:APPDATA 'SlayTheSpire2\default\1\settings.save'
-$settings=if(Test-Path -LiteralPath $sourceSettings){Get-Content $sourceSettings -Raw|ConvertFrom-Json}else{[pscustomobject]@{schema_version=8;mod_settings=$null;seen_ea_disclaimer=$true}}
 $disabled=@()
 foreach($manifestPath in(Get-ChildItem -LiteralPath (Join-Path $GameDir 'mods') -Recurse -File -Filter '*.json')){
  try{
@@ -27,8 +33,14 @@ foreach($manifestPath in(Get-ChildItem -LiteralPath (Join-Path $GameDir 'mods') 
   }
  }catch{}
 }
-$settings|Add-Member -NotePropertyName mod_settings -NotePropertyValue ([pscustomobject]@{mods_enabled=$true;mod_list=$disabled}) -Force
-$settings|Add-Member -NotePropertyName seen_ea_disclaimer -NotePropertyValue $true -Force
+# Godot's Dummy driver does not control the game's FMOD mixer.
+$width,$height=$Resolution -split 'x'
+$settings=@{
+ schema_version=8;language='zhs';seen_ea_disclaimer=$true;skip_intro_logo=$true
+ fullscreen=$false;window_size=@{X=[int]$width;Y=[int]$height}
+ volume_master=0;volume_bgm=0;volume_ambience=0;volume_sfx=0
+ mod_settings=@{mods_enabled=$true;mod_list=$disabled}
+}
 $settings|ConvertTo-Json -Depth 100|Set-Content -LiteralPath (Join-Path $saveDir 'settings.save') -Encoding utf8NoBOM
 $modSettingsDir=Join-Path $appData 'SlayTheSpire2\mods_settings'
 New-Item -ItemType Directory -Path $modSettingsDir -Force|Out-Null
@@ -43,7 +55,8 @@ try{
  if(-not(Test-Path -LiteralPath $ritsuTarget)){Copy-Item -LiteralPath 'F:\Steam\steamapps\workshop\content\2868840\3747602295' -Destination $ritsuTarget -Recurse;$staged=$true}
  Set-Content -LiteralPath $marker -Value 'selftest' -Encoding ascii
  $gameArgs=@('--force-steam=off','--audio-driver','Dummy')
- if($Capture){$gameArgs+=@('--windowed','--resolution',$Resolution,'--position','40,40')}else{$gameArgs+='--headless'}
+ # --position places Godot at startup. -wpos prevents STS2 from centering it again when applying settings.
+ if($Capture){$gameArgs+=@('--windowed','--resolution',$Resolution,'--position','-25000,-25000','-wpos','-25000','-25000')}else{$gameArgs+='--headless'}
  $outFile=Join-Path $runDir 'stdout.log';$errFile=Join-Path $runDir 'stderr.log'
  $launch=@{FilePath=$exe;WorkingDirectory=$GameDir;ArgumentList=$gameArgs;PassThru=$true;WindowStyle='Hidden';RedirectStandardOutput=$outFile;RedirectStandardError=$errFile;Environment=@{APPDATA=$appData;TEMP=$tempData;TMP=$tempData}}
  $proc=Start-Process @launch
@@ -64,7 +77,8 @@ try{
   foreach($shot in $shots){Copy-Item -LiteralPath $shot.FullName -Destination (Join-Path $ShotDir $shot.Name) -Force}
   Write-Output "Captured $($shots.Count) frames in $ShotDir"
  }
- $ok=$result.Success -and $result.Groups[1].Value -eq 'PASS' -and $result.Groups[2].Value -eq '0' -and $version.Success -and $version.Groups[1].Value -eq $expectedVersion -and $proc.ExitCode -eq 0 -and $failLines.Count -eq 0 -and (-not $Capture -or $shots.Count -ge 9)
+ $completeShots=$shots.Count -ge 13 -and $shots.Name -contains 'spireinstrument_12_echo_sky.png' -and $shots.Name -contains 'spireinstrument_13_echo_genshin.png'
+ $ok=$result.Success -and $result.Groups[1].Value -eq 'PASS' -and $result.Groups[2].Value -eq '0' -and $version.Success -and $version.Groups[1].Value -eq $expectedVersion -and $proc.ExitCode -eq 0 -and $failLines.Count -eq 0 -and (-not $Capture -or $completeShots)
  $summary=[pscustomobject]@{version=$expectedVersion;result=$result.Value;exitCode=$proc.ExitCode;isolated=$true;dummyAudio=$true;capture=[bool]$Capture;screenshots=$shots.Count;passed=$ok;runAt=$startTime.ToString('o')}
  $summary|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $runDir 'verification.json') -Encoding utf8NoBOM
  $summary|ConvertTo-Json -Compress|Write-Output

@@ -22,6 +22,8 @@ public static class Localizer
     {
         // 标题栏 / 尺寸
         ["演奏"] = "Play",
+        ["篝火回响 · 余烬"] = "Campfire · Embers",
+        ["篝火回响 · 星火"] = "Campfire · Sparks",
         ["布局"] = "Layout",
         ["导入 MIDI"] = "Import MIDI",
         ["小星星"] = "Twinkle, Twinkle, Little Star",

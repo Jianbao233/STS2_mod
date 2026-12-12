@@ -159,7 +159,7 @@ public partial class LyrePad : Control
     /// <summary>跟弹提示：当前该按的键 + 下一个键（-1 = 无）。</summary>
     public void SetHints(int nowSlot, int nextSlot)
     {
-        if (_hintNow == nowSlot && _hintNext == nextSlot) return;
+        if (_hintNow == nowSlot && _hintNext == nextSlot && !double.IsFinite(_timeToHint)) return;
         _hintNow = nowSlot;
         _hintNext = nextSlot;
         _timeToHint = double.PositiveInfinity;
@@ -274,7 +274,7 @@ public partial class LyrePad : Control
     public override void _Process(double delta)
     {
         if (!IsVisibleInTree()) return;
-        if (_hintNow < 0 && _hintNext < 0 && _flashUntil.Count == 0) return;
+        if (!double.IsFinite(_timeToHint) && _flashUntil.Count == 0) return;
         if (_flashUntil.Count > 0)
         {
             double now = NowSeconds();
@@ -307,8 +307,8 @@ public partial class LyrePad : Control
                 // 原神布局用七列圆形音符；整格仍是热区，鼠标命中保持宽松。
                 var box = Box(state);
                 float radius = Mathf.Min(rect.Size.X, rect.Size.Y) * 0.5f;
-                DrawCircle(rect.GetCenter(), radius + 2f, box.BorderColor);
-                DrawCircle(rect.GetCenter(), radius, box.BgColor);
+                DrawCircle(rect.GetCenter(), radius + 2f, box.BorderColor, true, -1, true);
+                DrawCircle(rect.GetCenter(), radius, box.BgColor, true, -1, true);
             }
             else
             {
@@ -382,6 +382,7 @@ public partial class LyrePad : Control
             float approach = double.IsFinite(_timeToHint) ? Mathf.Clamp((float)(_timeToHint / 1.4), 0, 1) : 0;
             float expansion = 2f + approach * Mathf.Min(rect.Size.X, rect.Size.Y) * 0.35f;
             var glow = new Color(C.GoldHi.R, C.GoldHi.G, C.GoldHi.B, 0.9f - 0.4f * approach);
+            if (!double.IsFinite(_timeToHint)) return;
             if (Kind == LyreKind.Genshin21)
                 DrawArc(rect.GetCenter(), rect.Size.X * 0.5f + expansion, 0f, Mathf.Tau, 48, glow, 2f, true);
             else

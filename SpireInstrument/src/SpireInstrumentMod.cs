@@ -14,7 +14,7 @@ namespace SpireInstrument;
 public static class SpireInstrumentMod
 {
     public const string ModId = "SpireInstrument";
-    public const string ModVersion = "0.4.0";
+    public const string ModVersion = "0.5.0";
     public const string LogTag = "[SpireInstrument]";
 
     private static bool _initialized;

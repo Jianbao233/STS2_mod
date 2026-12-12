@@ -1,10 +1,10 @@
 {
   "id": "SpireInstrument",
   "pck_name": "SpireInstrument",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "name": "尖塔乐器 / Spire Instrument",
   "author": "@Bilibili我叫煎包",
-  "description": "游戏内可演奏的多乐器浮窗：按 P 唤出，使用光遇/原神风格键盘布局自由演奏、导入 MIDI 自动演奏或跟着亮键跟弹；队友能同步听到你的演奏。\nAn in-game multi-instrument floating panel with Sky- and Genshin-style keyboard layouts: play freely, auto-play an imported MIDI, or follow the highlighted keys — your co-op partners hear it too.",
+  "description": "按 P 唤出琴盘，随手弹四个音，让篝火回你一首小曲。支持光遇和原神两套键位、录音分享、MIDI 自动演奏与亮键跟弹。联机选人时队友就能听见。\nPress P and play four notes for a Campfire Echo. Use Sky or Genshin layouts, share recordings, play MIDI files or follow the glowing keys. Co-op partners can listen from character select.",
   "has_pck": false,
   "has_dll": true,
   "affects_gameplay": false,
