@@ -30,11 +30,16 @@ $outputDir = Join-Path $projectDir ("build\verification\" + (Get-Date -Format "y
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 $reportPath = Join-Path $outputDir "results.json"
 $logPath = Join-Path $outputDir "godot.log"
-$names = @("MPT_TEST_REPORT","MPT_LEGACY_FIXTURE","MPT_GAME_PACK","MPT_SCREENSHOTS","MPT_MOD_CHARACTERS")
+$names = @("MPT_TEST_REPORT","MPT_LEGACY_FIXTURE","MPT_GAME_PACK","MPT_SCREENSHOTS","MPT_MOD_CHARACTERS","MPT_MANIFEST")
 $saved = @{}
 foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name, "Process") }
 try {
     $env:MPT_TEST_REPORT = $reportPath
+    $env:MPT_MANIFEST = Join-Path $projectDir "mod_manifest.json"
+    if ($ModAssembly) {
+        $adjacent = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $ModAssembly).Path) "mod_manifest.json"
+        if (Test-Path -LiteralPath $adjacent) { $env:MPT_MANIFEST = $adjacent }
+    }
     $env:MPT_LEGACY_FIXTURE = $LegacyFixture
     $env:MPT_MOD_CHARACTERS = $ModCharacters
     $env:MPT_GAME_PACK = ""
@@ -51,12 +56,14 @@ try {
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
     $report | Add-Member -NotePropertyName gameSha256 -NotePropertyValue (Get-FileHash -LiteralPath (Join-Path $GameDataDir "sts2.dll")).Hash -Force
     $report | Add-Member -NotePropertyName modSha256 -NotePropertyValue (Get-FileHash -LiteralPath (Join-Path $testBin "MultiplayerTools.dll")).Hash -Force
+    $report | Add-Member -NotePropertyName manifestSha256 -NotePropertyValue (Get-FileHash -LiteralPath $env:MPT_MANIFEST).Hash -Force
     $report | Add-Member -NotePropertyName nativeAssetsTested -NotePropertyValue $sameGame -Force
     if ($ModCharacters) {
         $inputs = Get-Content -LiteralPath $ModCharacters -Raw | ConvertFrom-Json
         $inputHashes = @(@{ id = 'RitsuLib.Runtime'; path = $inputs.runtime; sha256 = (Get-FileHash -LiteralPath $inputs.runtime).Hash })
         foreach ($mod in $inputs.mods) {
-            foreach ($file in @($mod.dll, [IO.Path]::ChangeExtension($mod.dll, '.pck'))) {
+            $pack = if ($mod.pck) { $mod.pck } else { [IO.Path]::ChangeExtension($mod.dll, '.pck') }
+            foreach ($file in @($mod.dll, $pack)) {
                 $inputHashes += @{ id = $mod.id; path = $file; sha256 = (Get-FileHash -LiteralPath $file).Hash }
             }
         }

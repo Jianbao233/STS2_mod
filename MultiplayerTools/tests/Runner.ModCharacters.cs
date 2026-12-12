@@ -33,8 +33,16 @@ public partial class Runner
             return null;
         };
         var runtime = loadContext.LoadFromAssemblyPath(root.GetProperty("runtime").GetString()!);
-        var mods = root.GetProperty("mods").EnumerateArray().Select(m =>
-            (id: m.GetProperty("id").GetString()!, assembly: loadContext.LoadFromAssemblyPath(m.GetProperty("dll").GetString()!))).ToArray();
+        var mods = root.GetProperty("mods").EnumerateArray().Select(m => {
+            string dll = m.GetProperty("dll").GetString()!;
+            return (id: m.GetProperty("id").GetString()!, assembly: loadContext.LoadFromAssemblyPath(dll),
+                pack: m.TryGetProperty("pck", out var pck) ? pck.GetString()! : System.IO.Path.ChangeExtension(dll, ".pck"));
+        }).ToArray();
+        // Register the hosts before RitsuLib associates the discovered content assemblies.
+        var loadedMods = (List<Mod>)typeof(ModManager).GetField("_mods", AllStatic)!.GetValue(null)!;
+        foreach (var mod in mods)
+            loadedMods.Add(new Mod { path = System.IO.Path.GetDirectoryName(mod.pack)!, state = ModLoadState.Loaded,
+                manifest = new ModManifest { id = mod.id } });
         var harmony = new Harmony("MultiplayerTools.tests.mod-characters");
         // Load real content APIs only. Full mod initializers also start FMOD, patches and telemetry.
         void Patch(string patchName, MethodBase target) => harmony.Patch(target,
@@ -91,32 +99,33 @@ public partial class Runner
                     Assert(character.StartingHp > 0);
                 });
         _baseline = MakeBaseline();
-        Run("mount installed game and four subscribed character resource packs", () => {
-            NativeAssets();
-            var loaded = (List<Mod>)typeof(ModManager).GetField("_mods", AllStatic)!.GetValue(null)!;
-            foreach (var mod in mods) {
-                string pack = System.IO.Path.ChangeExtension(mod.assembly.Location, ".pck");
-                Assert(ProjectSettings.LoadResourcePack(pack, replaceFiles: false), pack);
-                var entry = new Mod { path = System.IO.Path.GetDirectoryName(pack)!, state = ModLoadState.Loaded,
-                    manifest = new ModManifest { id = mod.id } };
-                typeof(Mod).GetField("assemblies")?.SetValue(entry, new List<Assembly> { mod.assembly });
-                loaded.Add(entry);
-            }
+        Run("mount installed game and subscribed character resource packs", () => {
+            var gamePack = System.Environment.GetEnvironmentVariable("MPT_GAME_PACK");
+            Assert(!string.IsNullOrWhiteSpace(gamePack) && ProjectSettings.LoadResourcePack(gamePack, replaceFiles: false));
+            Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(ModelDb).Assembly);
+            foreach (var mod in mods)
+                Assert(ProjectSettings.LoadResourcePack(mod.pack, replaceFiles: false), mod.pack);
             SaveManager.Instance.InitSettingsDataForTest();
             SaveManager.Instance.SettingsSave.Language = "zhs";
             LocManager.Initialize();
         });
-        Run("RitsuLib playable roster excludes hidden transformation", () => {
-            Assert(GameSaveCodec.Characters().Count(c => mods.Any(m => m.assembly == c.GetType().Assembly)) == 4);
-            Assert(!GameSaveCodec.Characters().Any(c => c.GetType().Name == "MagicWineFox"));
-            Throws(() => GameSaveCodec.CreatePlayer("CHARACTER.MAGIC_WINE_FOX", 33, Data(Fixture()), 2));
+        // WineFox 1.3.4 registers MagicWineFox as a playable character. Older fixtures omit it.
+        var expected = root.TryGetProperty("playableTypes", out var roster)
+            ? roster.EnumerateArray().Select(t => t.GetString()!).ToHashSet()
+            : new HashSet<string> { "WineFox", "InsatiableCharacter", "Valencina", "ApeiriaCharacter" };
+        Run("RitsuLib playable roster matches subscribed versions", () => {
+            var actual = GameSaveCodec.Characters().Where(c => mods.Any(m => m.assembly == c.GetType().Assembly)).ToArray();
+            Assert(actual.Length == expected.Count && expected.SetEquals(actual.Select(c => c.GetType().Name)));
+            foreach (var type in mods.SelectMany(m => m.assembly.GetTypes()).Where(t => !t.IsAbstract &&
+                         typeof(CharacterModel).IsAssignableFrom(t) && !expected.Contains(t.Name)))
+                Throws(() => GameSaveCodec.CreatePlayer(ModelDb.GetId(type).ToString(), 33, Data(Fixture()), 2));
         });
         foreach (var character in GameSaveCodec.Characters().Where(c => mods.Any(m => m.assembly == c.GetType().Assembly)))
             Run("fresh and edit " + character.Id, () => {
                 Fresh(character.Id.ToString());
                 string title = CharacterDisplayNames.Resolve(character.Id.ToString());
                 GD.Print($"MPT_MOD_CHARACTER: {character.Id} title={title}");
-                Assert(!title.Contains(character.Id.Entry), "Mod title did not resolve.");
+                Assert(character.Title.Exists() && title.Length > 0 && !title.Contains(character.Id.Entry.Replace('_', ' ')), "Mod title did not resolve.");
                 var portrait = ToolUi.Portrait(character.Id.ToString());
                 Assert(portrait.ResourcePath.StartsWith("res://" + mods.Single(m => m.assembly == character.GetType().Assembly).id + "/"), "Mod portrait was not selected: " + portrait.ResourcePath);
                 string path = Fixture(); Success(PlayerOpsService.AddPlayerFresh("33", character.Id.ToString(), path));
@@ -132,7 +141,8 @@ public partial class Runner
             MpSessionState.LoadSave(Fixture()); MpPanel.Build(); MpPanel.SwitchPage(MpPanel.PAGE_ADD_PLAYER);
             Node Panel() => GetTree().Root.GetNode("MultiplayerToolsPanel");
             Panel().FindChild("FreshMode", true, false).EmitSignal(Button.SignalName.Pressed);
-            Assert(Panel().FindChild("Character_MAGIC_WINE_FOX", true, false) == null);
+            foreach (var type in mods.SelectMany(m => m.assembly.GetTypes()).Where(t => !t.IsAbstract && typeof(CharacterModel).IsAssignableFrom(t)))
+                Assert((Panel().FindChild("Character_" + ModelDb.GetId(type).Entry, true, false) != null) == expected.Contains(type.Name));
             foreach (var character in GameSaveCodec.Characters().Where(c => mods.Any(m => m.assembly == c.GetType().Assembly))) {
                 var button = (Button)Panel().FindChild("Character_" + character.Id.Entry, true, false);
                 Assert(button.TooltipText == CharacterDisplayNames.Resolve(character.Id.ToString()));

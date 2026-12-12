@@ -51,6 +51,7 @@ public partial class Runner : Node
             Directory.CreateDirectory(_root);
             System.Environment.SetEnvironmentVariable("SLAY_THE_SPIRE2_APPDATA", _root);
             Config.ModUiLanguage = "eng";
+            Run("native manifest reader and packaged initializer", Manifest);
             if (!string.IsNullOrWhiteSpace(System.Environment.GetEnvironmentVariable("MPT_MOD_CHARACTERS")))
             {
                 await ModCharacterProbe(); WriteReport(); GetTree().Quit(_failed == 0 ? 0 : 1); return;
@@ -71,6 +72,7 @@ public partial class Runner : Node
 
             Run("native fixture / full RunState / network packet", () => Read(Fixture()));
             Run("takeover remaps history and binary drawings", Takeover);
+            Run("pending room rewards and native ascension effects", TestPlayerSafety);
             Run("host, duplicate and invalid IDs are rejected without writes", GuardFailures);
             Run("copy preserves complete player state and unknown JSON", Copy);
             Run("RitsuLib player extension takeover/copy/remove/fresh and exact backup", ModDataOperations);
@@ -86,9 +88,11 @@ public partial class Runner : Node
             Run("stale selection / locked target / future schema / malformed JSON", RejectUnsafeWrites);
             Run("full profile backup, exact restore and undo backup", BackupRestore);
             Run("corrupt backup and stale restore are rejected", BackupFailures);
+            Run("restore conflicts, undo, gzip and deletion safety", RestoreSafety);
             Run("portable backup and legacy identity handling", PortableAndLegacy);
             Run("backup deletion is bounded and incomplete backups are visible", BackupDeletion);
             Run("scan Steam/default/editor and modded/unmodded profiles", Scan);
+            Run("unreadable runs, identity, live refresh and missing content", SessionGuards);
             Run("settings preserve types and custom fields across restarts", Settings);
             Run("configured hotkeys, modifiers and repeat handling", Hotkeys);
             Run("English and Chinese resources are complete", Localization);
@@ -415,6 +419,18 @@ public partial class Runner : Node
         Assert(tables.All(t => t.Values.All(v => !string.IsNullOrWhiteSpace(v))));
     }
 
+    private void Manifest()
+    {
+        using var file = File.OpenRead(System.Environment.GetEnvironmentVariable("MPT_MANIFEST")!);
+        var manifest = ModManifest.ReadFromStream(file, out var errors);
+        Assert(manifest != null && errors is not { Count: > 0 });
+        Assert(manifest!.id == typeof(MultiplayerToolsMain).Assembly.GetName().Name);
+        Assert(manifest.version == ModInfo.Version && manifest.minGameVersion == "0.107.1");
+        Assert(manifest.hasDll && !manifest.hasPck && !manifest.affectsGameplay);
+        Assert(manifest.author == "@Bilibili我叫煎包");
+        Assert(typeof(MultiplayerToolsMain).IsDefined(typeof(ModInitializerAttribute), false));
+    }
+
     private void LegacyFixture()
     {
         string? legacy = System.Environment.GetEnvironmentVariable("MPT_LEGACY_FIXTURE");
@@ -453,6 +469,18 @@ public partial class Runner : Node
         if (string.IsNullOrWhiteSpace(pack)) throw new Skipped("Matching game resource pack not supplied.");
         Assert(ProjectSettings.LoadResourcePack(pack, replaceFiles: false), "Cannot mount game resource pack.");
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(ModelDb).Assembly);
+        // Exported games can omit .cs files. The tools build of Godot still opens them
+        // when binding scenes to the compiled classes registered above.
+        if (!Godot.FileAccess.FileExists("res://src/Core/Nodes/Multiplayer/NGenericPopup.cs"))
+        {
+            var paths = typeof(ModelDb).Assembly.GetTypes()
+                .SelectMany(t => t.GetCustomAttributes(typeof(ScriptPathAttribute), false).Cast<ScriptPathAttribute>())
+                .Select(a => a.Path).Where(p => p.StartsWith("res://") && p.EndsWith(".cs")).Distinct();
+            string archive = System.IO.Path.Combine(_root, "script-paths.zip");
+            using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+                foreach (var path in paths) zip.CreateEntry(path[6..]);
+            Assert(ProjectSettings.LoadResourcePack(archive, replaceFiles: false), "Cannot mount script paths.");
+        }
         var scene = ResourceLoader.Load<PackedScene>("res://scenes/ui/generic_popup.tscn");
         Assert(scene != null, "Native generic popup is missing.");
         var popup = scene!.Instantiate();
@@ -544,9 +572,9 @@ public partial class Runner : Node
             MpPanel.FullRefresh();
             MpPanel.Show();
             MpPanel.SwitchPage(MpPanel.PAGE_ADD_PLAYER);
-            void OpenCopy()
+            void OpenCopy(string id = "33")
             {
-                Descendants<LineEdit>(GetTree().Root.GetNode("MultiplayerToolsPanel")).Single().Text = "33";
+                Descendants<LineEdit>(GetTree().Root.GetNode("MultiplayerToolsPanel")).Single().Text = id;
                 // Only the native scene factory is unavailable in TestMode; all storage remains mocked.
                 TestMode.IsOn = false;
                 try { ActionButton("add.copy_action").EmitSignal(Button.SignalName.Pressed); }
@@ -584,7 +612,7 @@ public partial class Runner : Node
             await Capture("09-three-player-result");
             MpPanel.SwitchPage(MpPanel.PAGE_ADD_PLAYER);
             before = SaveManagerHelper.Fingerprint(p);
-            OpenCopy();
+            OpenCopy("34");
             await Frames();
             Popup();
             modal.Clear();
@@ -598,6 +626,7 @@ public partial class Runner : Node
                 try { ActionButton(key).EmitSignal(Button.SignalName.Pressed); }
                 finally { TestMode.IsOn = true; }
             }
+            await PlayerUiWorkflow(p, PressAction, Popup);
             GetTree().Root.GetNode("MultiplayerToolsPanel").FindChild("FreshMode", true, false).EmitSignal(Button.SignalName.Pressed);
             GetTree().Root.GetNode("MultiplayerToolsPanel").FindChild("Character_DEFECT", true, false).EmitSignal(Button.SignalName.Pressed);
             Descendants<LineEdit>(GetTree().Root.GetNode("MultiplayerToolsPanel")).Single().Text = "44";
@@ -620,6 +649,8 @@ public partial class Runner : Node
             popup.YesButton.EmitSignal(MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl.SignalName.Released, popup.YesButton);
             await Frames(); Assert(Read(p).Players[2].NetId == 55);
             await Capture("11-takeover-success");
+            await BackupUiWorkflow(PressAction, Popup);
+            Assert(MpSessionState.LoadSave(p));
             MpPanel.SwitchPage(MpPanel.PAGE_ADD_PLAYER);
             GetTree().Root.GetNode("MultiplayerToolsPanel").FindChild("CopyMode", true, false).EmitSignal(Button.SignalName.Pressed);
         }
@@ -647,7 +678,8 @@ public partial class Runner : Node
             Config.SaveField("ui_font_step", 6);
             MpPanel.FullRefresh();
             viewport.GetNode<CanvasLayer>("MultiplayerToolsPanel").Visible = true;
-            foreach (string page in new[] { MpPanel.PAGE_TAKEOVER, MpPanel.PAGE_ADD_PLAYER, MpPanel.PAGE_SETTINGS })
+            foreach (string page in new[] { MpPanel.PAGE_SAVE_SELECT, MpPanel.PAGE_TAKEOVER, MpPanel.PAGE_ADD_PLAYER,
+                MpPanel.PAGE_REMOVE_PLAYER, MpPanel.PAGE_BACKUP, MpPanel.PAGE_SETTINGS })
             {
                 MpPanel.SwitchPage(page); await Frames();
                 var root = viewport.GetNode("MultiplayerToolsPanel");
