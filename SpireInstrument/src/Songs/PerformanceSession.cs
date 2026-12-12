@@ -21,6 +21,8 @@ public partial class PerformanceSession : Node
     public SongPlayer Player { get; }
     public AudienceSession Audience { get; }
     public PerformanceRecorder Recorder { get; } = new();
+    public CampfireEcho Echo { get; } = new();
+    public bool EchoPlaying { get; private set; }
     public PlayMode Mode { get; private set; } = PlayMode.Free;
     public event Action? Changed;
 
@@ -64,6 +66,29 @@ public partial class PerformanceSession : Node
         if (mode == PlayMode.Auto) StopRecording();
         Mode = mode; ModSettings.PlayMode = mode.ToString();
         var prepared = SongBuilder.Snapshot(song, playablePitch, rate);
+        PlayPrepared(prepared, mode, instrumentId, lead, broadcast);
+    }
+
+    // 曲谱按自动演奏调度，但保留自由弹的面板、曲库选择和录音。
+    public void PlayEcho()
+    {
+        if (Mode != PlayMode.Free || Recorder.IsRecording || Echo.Arrangement is not { } song) return;
+        StopPlayback();
+        ReleaseManual();
+        EchoPlaying = true;
+        PlayPrepared(song, PlayMode.Auto, ModSettings.InstrumentId, _net.IsConnected ? 0.45 : 0.08, true);
+    }
+
+    public void SetEchoStyle(EchoStyle style)
+    {
+        if (Echo.Style == style) return;
+        if (EchoPlaying) StopPlayback();
+        Echo.ChangeStyle(style);
+        Changed?.Invoke();
+    }
+
+    private void PlayPrepared(Song prepared, PlayMode mode, string instrumentId, double lead, bool broadcast)
+    {
         Player.Start(prepared, mode, instrumentId, lead);
         BroadcastState(instrumentId);
         if (mode == PlayMode.Auto && broadcast && _net.IsConnected)
@@ -76,6 +101,7 @@ public partial class PerformanceSession : Node
 
     public void StopPlayback()
     {
+        EchoPlaying = false;
         if (_broadcastSong) _net.SendSongStop();
         _broadcastSong = false;
         Player.Stop();
@@ -85,6 +111,7 @@ public partial class PerformanceSession : Node
 
     private void OnCompleted()
     {
+        EchoPlaying = false;
         _broadcastSong = false;
         BroadcastState(ModSettings.InstrumentId);
         Changed?.Invoke();
@@ -93,6 +120,9 @@ public partial class PerformanceSession : Node
     public bool NoteOn(int midi, float velocity = 0.85f)
     {
         if (_held.ContainsKey(midi)) return false;
+        if (EchoPlaying) StopPlayback();
+        if (Mode == PlayMode.Free && !Recorder.IsRecording && midi is >= 0 and <= 127 && LyreLayout.IsDiatonicMidi(midi))
+            Echo.Push(midi);
         // A recording may use another timbre. Its chart player is frozen, while live notes use the current selection.
         if (_announcedInstrumentId != ModSettings.InstrumentId) BroadcastState(ModSettings.InstrumentId);
         var def = InstrumentLibrary.Get(ModSettings.InstrumentId);

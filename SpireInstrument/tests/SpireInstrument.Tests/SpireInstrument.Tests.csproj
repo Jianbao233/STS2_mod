@@ -25,6 +25,7 @@
     <Compile Include="..\..\src\Core\PerformanceRecorder.cs" />
     <Compile Include="..\..\src\Core\AudiencePolicy.cs" />
     <Compile Include="..\..\src\Songs\SongModel.cs" />
+    <Compile Include="..\..\src\Songs\CampfireEcho.cs" />
     <Compile Include="..\..\src\Songs\SongLibrary.cs" />
     <Compile Include="..\..\src\Songs\MidiFileParser.cs" />
     <Compile Include="..\..\src\Songs\LearnJudge.cs" />

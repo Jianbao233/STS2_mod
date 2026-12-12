@@ -80,6 +80,8 @@ public static class Program
         Console.WriteLine("\n[H] 演奏、录音与听众隔离");
         SessionBehaviorAssertions.Run(Check);
         PerformanceRecorderAssertions.Run(Check);
+        Console.WriteLine("\n[I] 篝火回响 · 四音编曲与分享");
+        CampfireEchoAssertions.Run(Check);
 
         Console.WriteLine("\n========================");
         Console.WriteLine($"通过 {_pass} 项，失败 {Failures.Count} 项");
