@@ -1,4 +1,4 @@
-﻿namespace SpireInstrument.Audio;
+namespace SpireInstrument.Audio;
 
 /// <summary>乐器的发声语义（决定按键/松键怎么处理）。</summary>
 public enum InstrumentKind
@@ -90,6 +90,13 @@ public sealed class InstrumentDef
     /// </summary>
     public double Gain { get; init; } = 1.0;
 
+    /// <summary>
+    /// 松键制音时长（秒）。真实乐器松键会制音（钢琴制音器、竖琴手按弦），
+    /// 因此一次性音色也必须在松键时快速淡出 —— 否则音符会按采样全长继续响（竖琴 3.4s），
+    /// 快速弹奏时糊成一片（用户实测反馈"像按键一直按下"）。
+    /// </summary>
+    public double DampSeconds { get; init; } = 0.25;
+
     public bool IsSustain => Kind == InstrumentKind.Sustain;
 }
 
@@ -104,7 +111,7 @@ public static class InstrumentLibrary
             Id = "harp", Name = "竖琴 / 拨弦", Icon = "🪕", Tag = "Pluck",
             Synth = SynthKind.Pluck,
             // 物理建模拨弦：乱按也像在弹琴，因此设为默认音色
-            Damping = 0.9985, Brightness = 0.62, Duration = 3.4,
+            Damping = 0.998, Brightness = 0.62, Duration = 2.2, DampSeconds = 0.45,
             ClickAmount = 0.10, ClickFreqRatio = 9.0, Attack = 0.002,
         },
         new InstrumentDef
@@ -114,7 +121,7 @@ public static class InstrumentLibrary
             Partials = new[] { 1.0, 2.01, 5.43, 8.9, 13.1 },
             Gains    = new[] { 0.90, 0.40, 0.20, 0.10, 0.05 },
             Decay = 1.6, DecayExp = 0.95, Attack = 0.001,
-            ClickAmount = 0.10, ClickFreqRatio = 12.0, Duration = 2.0,
+            ClickAmount = 0.10, ClickFreqRatio = 12.0, Duration = 1.7, DampSeconds = 0.30,
         },
         new InstrumentDef
         {
@@ -123,7 +130,7 @@ public static class InstrumentLibrary
             Partials = new[] { 1.0, 3.93, 9.2, 1.99 },
             Gains    = new[] { 1.00, 0.30, 0.09, 0.05 },
             Decay = 0.9, DecayExp = 0.90, Attack = 0.002,
-            ClickAmount = 0.14, ClickFreqRatio = 5.0, Duration = 1.2,
+            ClickAmount = 0.14, ClickFreqRatio = 5.0, Duration = 1.2, DampSeconds = 0.18,
         },
         new InstrumentDef
         {
@@ -131,8 +138,8 @@ public static class InstrumentLibrary
             Gain = 0.7,
             Partials = new[] { 1.0, 2.0, 3.0, 4.0, 5.0, 6.0 },
             Gains    = new[] { 0.95, 0.34, 0.16, 0.08, 0.04, 0.02 },
-            Decay = 4.6, DecayExp = 0.72, Attack = 0.004, Stretch = 1.0,
-            ClickAmount = 0.16, ClickFreqRatio = 7.0, Duration = 4.0,
+            Decay = 2.4, DecayExp = 0.72, Attack = 0.004, Stretch = 1.0,
+            ClickAmount = 0.16, ClickFreqRatio = 7.0, Duration = 3.0, DampSeconds = 0.20,
         },
         new InstrumentDef
         {
@@ -140,7 +147,7 @@ public static class InstrumentLibrary
             Gain = 1.11,
             Partials = new[] { 1.0, 2.0, 3.0 },
             Gains    = new[] { 0.50, 0.16, 0.07 },
-            Decay = 0.30, DecayExp = 0.60, Attack = 0.001, Duration = 0.6,
+            Decay = 0.30, DecayExp = 0.60, Attack = 0.001, Duration = 0.6, DampSeconds = 0.15,
         },
         new InstrumentDef
         {
@@ -148,8 +155,8 @@ public static class InstrumentLibrary
             Gain = 1.09,
             Partials = new[] { 1.0, 2.76, 5.4, 8.93, 13.3 },
             Gains    = new[] { 0.90, 0.42, 0.24, 0.12, 0.06 },
-            Decay = 5.0, DecayExp = 0.55, Attack = 0.004,
-            ClickAmount = 0.08, ClickFreqRatio = 14.0, Duration = 4.5,
+            Decay = 2.6, DecayExp = 0.55, Attack = 0.004,
+            ClickAmount = 0.08, ClickFreqRatio = 14.0, Duration = 3.2, DampSeconds = 0.50,
         },
 
         new InstrumentDef
@@ -160,7 +167,7 @@ public static class InstrumentLibrary
             Partials = new[] { 1.0, 2.0, 3.02, 4.05, 6.1 },
             Gains    = new[] { 0.95, 0.30, 0.22, 0.10, 0.04 },
             Decay = 2.6, DecayExp = 0.80, Attack = 0.003, Stretch = 1.0,
-            ClickAmount = 0.12, ClickFreqRatio = 8.0, Duration = 2.6,
+            ClickAmount = 0.12, ClickFreqRatio = 8.0, Duration = 2.2, DampSeconds = 0.22,
         },
         new InstrumentDef
         {
@@ -168,7 +175,7 @@ public static class InstrumentLibrary
             Gain = 1.15,
             // 拨弦变体：比竖琴更亮、衰减更快（短促清脆）
             Synth = SynthKind.Pluck,
-            Damping = 0.9975, Brightness = 0.72, Duration = 2.4,
+            Damping = 0.9975, Brightness = 0.72, Duration = 2.0, DampSeconds = 0.35,
             ClickAmount = 0.16, ClickFreqRatio = 11.0, Attack = 0.001,
         },
         new InstrumentDef
@@ -176,14 +183,14 @@ public static class InstrumentLibrary
             Id = "drum", Name = "鼓组", Icon = "🥁", Tag = "Drum",
             // 打击乐：Decay=衰减时间常数；ClickAmount=噪声占比；Brightness=音高下滑程度
             Synth = SynthKind.Percussion,
-            Decay = 0.14, ClickAmount = 0.42, Brightness = 0.9, Duration = 0.7,
+            Decay = 0.14, ClickAmount = 0.42, Brightness = 0.9, Duration = 0.7, DampSeconds = 0.10,
         },
         new InstrumentDef
         {
             Id = "shaker", Name = "沙锤", Icon = "🪇", Tag = "Shaker",
             // 沙锤：几乎纯噪声、极短衰减
             Synth = SynthKind.Percussion,
-            Decay = 0.06, ClickAmount = 0.95, Brightness = 0.1, Duration = 0.3,
+            Decay = 0.06, ClickAmount = 0.95, Brightness = 0.1, Duration = 0.3, DampSeconds = 0.08,
         },
 
         new InstrumentDef
@@ -191,7 +198,7 @@ public static class InstrumentLibrary
             Id = "guitar", Name = "吉他", Icon = "🎸", Tag = "Guitar",
             // 拨弦变体：比竖琴更暖（低亮度）、余音更长
             Synth = SynthKind.Pluck,
-            Damping = 0.9988, Brightness = 0.45, Duration = 3.0,
+            Damping = 0.9985, Brightness = 0.45, Duration = 2.4, DampSeconds = 0.40,
             ClickAmount = 0.12, ClickFreqRatio = 6.0, Attack = 0.002,
         },
         // ============ 延音型音色（按住持续、松键淡出）============
@@ -242,6 +249,18 @@ public static class InstrumentLibrary
     };
 
     public static IReadOnlyList<InstrumentDef> Items => All;
+
+    /// <summary>按序号取音色（联机同步用 —— 报文里传序号而不是字符串，省带宽）。</summary>
+    public static InstrumentDef GetAt(int index)
+        => All[Math.Clamp(index, 0, All.Length - 1)];
+
+    /// <summary>音色序号（找不到返回 0 = 默认音色）。</summary>
+    public static int IndexOf(string id)
+    {
+        for (int i = 0; i < All.Length; i++)
+            if (string.Equals(All[i].Id, id, StringComparison.Ordinal)) return i;
+        return 0;
+    }
 
     public static InstrumentDef Get(string id)
     {

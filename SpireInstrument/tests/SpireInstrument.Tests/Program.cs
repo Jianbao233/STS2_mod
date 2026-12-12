@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using SpireInstrument.Audio;
 using SpireInstrument.Core;
@@ -40,6 +40,9 @@ public static class Program
         Console.WriteLine("\n[A3] 和弦求和余量（多声部是否削顶）");
         TestChordHeadroom();
 
+        Console.WriteLine("\n[A3b] 演奏时背景音压低与恢复");
+        TestDuckingEnvelope();
+
         Console.WriteLine("\n[A4] 面板尺寸计算（纯逻辑）");
         TestPanelLayout();
 
@@ -58,8 +61,25 @@ public static class Program
         Console.WriteLine("\n[D3] 面板文案格式化（中英双语）");
         TestPanelText();
 
+        Console.WriteLine("\n[D4] 弦乐布局（光遇 15 / 原神 21）");
+        TestLyreLayout();
+
+        Console.WriteLine("\n[D5] 弦乐跟弹折叠（FoldToLyre）");
+        TestLyreFold();
+
         Console.WriteLine("\n[E] UI 文案本地化");
         TestStrings();
+
+        PresetsAndSongs();
+
+        Console.WriteLine("\n[F] 快速开始（第一分钟：听示范 / 跟弹引导 / 自由弹）");
+        QuickStartFlowAssertions.Run(Check);
+
+        Console.WriteLine("\n[G] 演奏码（复制 / 导入 / 边界校验）");
+        PerformanceCodeAssertions.Run(Check);
+        Console.WriteLine("\n[H] 演奏、录音与听众隔离");
+        SessionBehaviorAssertions.Run(Check);
+        PerformanceRecorderAssertions.Run(Check);
 
         Console.WriteLine("\n========================");
         Console.WriteLine($"通过 {_pass} 项，失败 {Failures.Count} 项");
@@ -295,7 +315,13 @@ public static class Program
         Check(d.SummonKey == "P", $"默认唤出键应为 P，实际 {d.SummonKey}");
         Check(d.AudienceVolumePercent == 100, $"默认队友音量应为 100，实际 {d.AudienceVolumePercent}");
         Check(!d.MuteAudience, "默认不应静音队友");
+        Check(!d.SustainPedal, "延音踏板默认应抬起（松键制音）—— 之前一直踩着导致音符拖 3-4 秒");
         Check(!d.MuteAudienceInCombat, "默认不应在战斗中静音队友（用户要求默认关）");
+        Check(d.AutoDuckGameAudio && d.GameDuckPercent == 65, "默认应以 65% 强度自动压低游戏声音");
+        Check(new SpireInstrumentSettings { GameDuckPercent = -1 }.Normalize().GameDuckPercent == 0,
+            "负的压低强度应夹到 0");
+        Check(new SpireInstrumentSettings { GameDuckPercent = 200 }.Normalize().GameDuckPercent == 90,
+            "过大的压低强度应夹到 90");
         Check(d.PlayMode == "Free", $"默认模式应为 Free，实际 {d.PlayMode}");
         Check(d.LastSongId == "", "默认无上次曲目");
 
@@ -335,6 +361,7 @@ public static class Program
             InstrumentId = "organ", ScaleSnap = false, Octave = 5,
             VolumePercent = 45, PanelSize = "Large", PanelVisible = false,
             SummonKey = "K", Accompany = false, Assist = false,
+            AutoDuckGameAudio = false, GameDuckPercent = 40,
         };
         string json = System.Text.Json.JsonSerializer.Serialize(src);
         var back = System.Text.Json.JsonSerializer.Deserialize<SpireInstrumentSettings>(json);
@@ -343,7 +370,8 @@ public static class Program
         {
             Check(back.InstrumentId == "organ" && back.ScaleSnap == false && back.Octave == 5
                   && back.VolumePercent == 45 && back.PanelSize == "Large" && back.PanelVisible == false
-                  && back.SummonKey == "K" && back.Accompany == false && back.Assist == false,
+                  && back.SummonKey == "K" && back.Accompany == false && back.Assist == false
+                  && !back.AutoDuckGameAudio && back.GameDuckPercent == 40,
                   "设置 JSON 往返后字段不一致");
         }
 
@@ -471,7 +499,7 @@ public static class Program
         Check(recSong.Notes.Count == 3, "录音应全部保留");
         Check(recSong.Notes[0].Midi == 60 && recSong.Notes[1].Midi == 62 && recSong.Notes[2].Midi == 64,
               "录音应按时间排序（回放依赖这一点）");
-        Check(Math.Abs(recSong.Duration - 1.7) < 0.01, $"时长应为末音 + 1.2s，实际 {recSong.Duration:F2}");
+        Check(Math.Abs(recSong.Duration - 0.8) < 0.01, $"时长应覆盖最后一个真实松键，实际 {recSong.Duration:F2}");
         Check(SongBuilder.FromRecording(null!, "x").Notes.Count == 0, "null 录音不应抛异常");
 
         // D5 MIDI 解析（手工构造字节流）
@@ -861,15 +889,46 @@ public static class Program
         }
     }
 
+    private static void TestDuckingEnvelope()
+    {
+        var envelope = new DuckingEnvelope();
+        Check(envelope.Gain == 1f, "未演奏时背景音应保持原响度");
+
+        for (int i = 0; i < 50; i++) envelope.Step(0.01, sounding: true, enabled: true, reductionPercent: 65);
+        Check(Math.Abs(envelope.Gain - 0.35f) < 0.02f, "演奏时未压低到设定强度");
+
+        // 两个音之间短暂停顿不能反复抬高背景音，避免旋律中的抽吸感。
+        float heldGain = envelope.Gain;
+        for (int i = 0; i < 30; i++) envelope.Step(0.01, sounding: false, enabled: true, reductionPercent: 65);
+        Check(envelope.Gain <= heldGain + 0.001f, "短音间隔不应提前恢复背景音");
+
+        for (int i = 0; i < 200; i++) envelope.Step(0.01, sounding: false, enabled: true, reductionPercent: 65);
+        Check(Math.Abs(envelope.Gain - 1f) < 0.02f, "演奏停止后背景音未平滑恢复");
+
+        for (int i = 0; i < 50; i++) envelope.Step(0.01, sounding: true, enabled: true, reductionPercent: 65);
+        for (int i = 0; i < 200; i++) envelope.Step(0.01, sounding: true, enabled: false, reductionPercent: 65);
+        Check(Math.Abs(envelope.Gain - 1f) < 0.02f, "演奏中关闭自动压低后未恢复");
+
+        envelope.Reset();
+        Check(envelope.Gain == 1f, "退出时应立即恢复背景音");
+        float slider = DuckingEnvelope.ToSquaredSliderMultiplier(0.35f);
+        Check(Math.Abs(slider * slider - 0.35f) < 0.0001f,
+            "FMOD 平方音量入口的换算不应多压低一次");
+    }
+
     private static void TestPanelLayout()
     {
         // 正常视口：各档位取基准尺寸
-        Check(PanelLayout.TargetSize(PanelSize.Standard, 1f, 1920, 1080, 112).W == 1080f, "标准档宽应为 1080");
-        Check(PanelLayout.TargetSize(PanelSize.Large, 1f, 1920, 1080, 112).W == 1320f, "大档宽应为 1320");
-        Check(PanelLayout.TargetSize(PanelSize.Mini, 1f, 1920, 1080, 112).W == 700f, "迷你档宽应为 700");
+        float standard = PanelLayout.TargetSize(PanelSize.Standard, 1f, 1920, 1080, 112).W;
+        float large = PanelLayout.TargetSize(PanelSize.Large, 1f, 1920, 1080, 112).W;
+        float mini = PanelLayout.TargetSize(PanelSize.Mini, 1f, 1920, 1080, 112).W;
+        Check(standard < 1920 * 0.5f, "标准档应留出至少半屏查看牌桌");
+        Check(large > standard, "大档应比标准档提供更多演奏空间");
+        Check(mini < standard && mini <= 700, "迷你档应适合边等待边看牌桌");
 
         // 缩放生效
-        Check(PanelLayout.TargetSize(PanelSize.Standard, 1.5f, 3000, 2000, 112).W == 1620f, "150% 缩放应放大标准档宽");
+        Check(Math.Abs(PanelLayout.TargetSize(PanelSize.Standard, 1.5f, 3000, 2000, 112).W / standard - 1.5f) < 0.01f,
+            "有足够空间时应尊重玩家字号缩放");
 
         // 小视口必须夹住（不能超出屏幕 —— 之前真出过这个问题）
         var small = PanelLayout.TargetSize(PanelSize.Large, 2f, 800, 600, 112);
@@ -902,6 +961,12 @@ public static class Program
             Check(!string.IsNullOrWhiteSpace(def.Tag), $"音色 {def.Id} 缺 Tag");
             // 增益在标定范围：>1.2 会削顶（归一目标 = 0.85 × Gain），<0.5 说明配平写错了
             Check(def.Gain >= 0.5 && def.Gain <= 1.2, $"音色 {def.Id} Gain={def.Gain} 超出标定范围 [0.5, 1.2]");
+            // 松键制音：必须存在且合理（太长＝松键后还在响，用户实测反馈过这个问题）
+            Check(def.DampSeconds >= 0.05 && def.DampSeconds <= 0.8, $"音色 {def.Id} DampSeconds={def.DampSeconds} 超出 [0.05, 0.8]");
+            if (def.Kind != InstrumentKind.Sustain)
+            {
+                Check(def.Duration <= 3.5, $"一次性音色 {def.Id} 采样过长（{def.Duration}s）—— 松键虽会制音，但连奏时仍会糊");
+            }
         }
 
         var songIds = new HashSet<string>();
@@ -942,6 +1007,361 @@ public static class Program
         Check(!zhNet.Contains("muted"), "无静音时不应出现静音后缀");
         string enNet = PanelText.NetInfo(false, "muted", 2, 10, 20, 1, en: true);
         Check(enNet.Contains("not connected") && enNet.Contains("muted 1"), $"英文联机行: {enNet}");
+    }
+
+    /// <summary>
+    /// 弦乐布局：逐项对照光遇/原神（这是"能用现成谱"的地基）。
+    /// 重点验三件事：**音高与屏幕行序**、**键位精确顺序**、**双向查找唯一**。
+    /// </summary>
+    private static void TestLyreLayout()
+    {
+        const int baseMidi = 48;
+        var kinds = new[] { LyreKind.Genshin21, LyreKind.Sky15 };
+
+        // --- F1 规模 ---
+        Check(LyreLayout.SlotCount(LyreKind.Genshin21) == 21, "原神应为 21 键");
+        Check(LyreLayout.Rows(LyreKind.Genshin21) == 3 && LyreLayout.Cols(LyreKind.Genshin21) == 7, "原神应为 3x7");
+        Check(LyreLayout.SpanSemitones(LyreKind.Genshin21) == 35, "原神音域跨度应为 35 半音");
+        Check(LyreLayout.SlotCount(LyreKind.Sky15) == 15, "光遇应为 15 键");
+        Check(LyreLayout.Rows(LyreKind.Sky15) == 3 && LyreLayout.Cols(LyreKind.Sky15) == 5, "光遇应为 3x5");
+        Check(LyreLayout.SpanSemitones(LyreKind.Sky15) == 24, "光遇 15 键应正好覆盖两个八度（24 半音）");
+
+        // --- F2 行序与音高（slot 0 = 屏幕左上）---
+        var g = LyreLayout.All(LyreKind.Genshin21, baseMidi);
+        // 原神：顶行最高、每行一个完整八度
+        Check(g[0].Row == 0 && g[0].Col == 0, "原神 slot 0 应为顶行首键");
+        Check(g[0].Midi == baseMidi + 24, $"原神顶行左键应为最高 do（+24），实际 +{g[0].Midi - baseMidi}");
+        Check(g[20].Midi == baseMidi + 11, $"原神底行右键应为最低 ti（+11），实际 +{g[20].Midi - baseMidi}");
+        for (int row = 0; row < 3; row++)
+        {
+            for (int col = 0; col < 7; col++)
+            {
+                var s = g[row * 7 + col];
+                Check(s.Row == row && s.Col == col, $"原神 slot {s.Index} 的行列应为 {row}/{col}");
+                Check(s.Note == LyreLayout.DegreeNames[col], $"原神第 {row} 行第 {col} 键音名不符（{s.Note}）");
+                Check(s.Midi % 12 == LyreLayout.Degrees[col], $"原神 {s.Note} 半音位置不符");
+                Check(s.Key == LyreLayout.KeyAt(LyreKind.Genshin21, s.Index), $"原神 slot {s.Index} 键名不一致");
+            }
+        }
+
+        // 光遇：顶行最低、自然音阶连续跨两八度
+        var s15 = LyreLayout.All(LyreKind.Sky15, baseMidi);
+        Check(s15[0].Row == 0 && s15[0].Col == 0, "光遇 slot 0 应为顶行首键");
+        Check(s15[0].Midi == baseMidi, $"光遇顶行首键应是最低 do（+0），实际 +{s15[0].Midi - baseMidi}");
+        Check(s15[14].Midi == baseMidi + 24, $"光遇第 15 键应为最高 do（+24），实际 +{s15[14].Midi - baseMidi}");
+        Check(s15[6].Note == "ti" && s15[6].Midi == baseMidi + 11, "光遇第 7 键应为 ti");
+        Check(s15[7].Note == "do" && s15[7].Midi == baseMidi + 12, $"光遇第 8 键应为高八度 do，实际 +{s15[7].Midi - baseMidi}");
+        Check(s15[4].Midi == baseMidi + 7, $"光遇顶行第 5 键应为 sol（+7），实际 +{s15[4].Midi - baseMidi}");
+        Check(s15[5].Midi == baseMidi + 9, $"光遇中行首键应为 la（+9），实际 +{s15[5].Midi - baseMidi}");
+        Check(s15[10].Midi == baseMidi + 17, $"光遇底行首键应为高八度 fa（+17），实际 +{s15[10].Midi - baseMidi}");
+        // 音阶连续：每个键都比前一个高 1 或 2 个半音
+        for (int i = 1; i < 15; i++)
+        {
+            int step = s15[i].Midi - s15[i - 1].Midi;
+            Check(step == 2 || step == 1, $"光遇第 {i} 键与前一键的半音差应为 1/2，实际 {step}");
+        }
+        for (int i = 0; i < 15; i++)
+        {
+            Check(s15[i].Note == LyreLayout.DegreeNames[i % 7], $"光遇第 {i} 键音名不符（{s15[i].Note}）");
+        }
+        // 光遇玩家谱标注按面板行列：A1–A5 / B1–B5 / C1–C5。
+        string[] expectLabels = { "A1","A2","A3","A4","A5","B1","B2","B3","B4","B5","C1","C2","C3","C4","C5" };
+        for (int i = 0; i < 15; i++) Check(s15[i].Label == expectLabels[i], $"光遇第 {i} 键标注应为 {expectLabels[i]}，实际 {s15[i].Label}");
+        // 简谱标注（原神）：高音加撇号、中音不加、低音加逗号
+        Check(g[0].Label == "1'", $"顶行左键简谱应为 1'，实际 {g[0].Label}");
+        Check(g[7].Label == "1", $"中行左键简谱应为 1，实际 {g[7].Label}");
+        Check(g[14].Label == "1,", $"底行左键简谱应为 1,，实际 {g[14].Label}");
+
+        // --- F3 键位精确顺序 ---
+        string[] genshinKeys = { "Q","W","E","R","T","Y","U","A","S","D","F","G","H","J","Z","X","C","V","B","N","M" };
+        string[] skyKeys = { "Y","U","I","O","P","H","J","K","L",";","N","M",",",".","/" };
+        for (int i = 0; i < 21; i++) Check(g[i].Key == genshinKeys[i], $"原神第 {i} 键应为 {genshinKeys[i]}，实际 {g[i].Key}");
+        for (int i = 0; i < 15; i++) Check(s15[i].Key == skyKeys[i], $"光遇第 {i} 键应为 {skyKeys[i]}，实际 {s15[i].Key}");
+
+        // --- F4 双向查找与唯一性 ---
+        foreach (var kind in kinds)
+        {
+            int n = LyreLayout.SlotCount(kind);
+            var midis = new HashSet<int>();
+            var keys = new HashSet<string>();
+            var labels = new HashSet<string>();
+            for (int i = 0; i < n; i++)
+            {
+                var s = LyreLayout.Slot(kind, i, baseMidi);
+                Check(midis.Add(s.Midi), $"{kind} 存在重复音高槽位：{s.Midi}（slot {i}）");
+                Check(keys.Add(s.Key), $"{kind} 键位重复：{s.Key}");
+                Check(labels.Add(s.Label), $"{kind} 记谱标注重复：{s.Label}");
+                Check(s.Key.Length == 1, $"{kind} 第 {i} 键缺键盘映射");
+                Check(LyreLayout.IsDiatonicMidi(s.Midi), $"{kind} 第 {i} 键不是自然音阶");
+                Check(LyreLayout.SlotForKey(kind, s.Key) == i, $"{kind} 键名反查失败：{s.Key}");
+                Check(LyreLayout.MidiForKey(kind, s.Key, baseMidi) == s.Midi, $"{kind} 键名音高反查失败：{s.Key}");
+                Check(LyreLayout.SlotToMidi(kind, i, baseMidi) == s.Midi, $"{kind} 槽位音高不一致：{i}");
+                Check(LyreLayout.KeyAt(kind, i) == s.Key, $"{kind} KeyAt 与 Slot 不一致：{i}");
+            }
+
+            // 大小写不敏感 / 非法键
+            Check(LyreLayout.SlotForKey(kind, keys.Min()!.ToLowerInvariant()) >= 0, $"{kind} 键名反查应大小写不敏感");
+            Check(LyreLayout.SlotForKey(kind, "F13") == -1, $"{kind} 不存在的键应返回 -1");
+            Check(LyreLayout.SlotForKey(kind, "") == -1, $"{kind} 空键名应返回 -1");
+
+            // 越界音高必须能吸附到合法槽位；反查回来必须是音阶音且和槽位一致
+            int lo = baseMidi, hi = baseMidi + LyreLayout.SpanSemitones(kind);
+            for (int midi = 0; midi <= 127; midi++)
+            {
+                int slot = LyreLayout.MidiToSlot(kind, midi, baseMidi);
+                Check(slot >= 0 && slot < n, $"{kind} 吸附越界 midi={midi} → slot {slot}");
+                int back = LyreLayout.SlotToMidi(kind, slot, baseMidi);
+                Check(back >= lo && back <= hi, $"{kind} 吸附结果超出布局音域：midi={midi} → {back}");
+                Check(LyreLayout.IsDiatonicMidi(back), $"{kind} 吸附结果非自然音阶：midi={midi} → {back}");
+                if (midi >= lo && midi <= hi)
+                    Check(Math.Abs(back - midi) <= 1, $"{kind} 音域内吸附距离过大：midi={midi} → {back}");
+                else
+                    Check(back == (midi < lo ? lo : hi), $"{kind} 音域外应夹到最近端点：midi={midi} → {back}");
+                Check(LyreLayout.MidiToSlot(kind, back, baseMidi) == slot, $"{kind} 吸附不幂等：midi={midi}");
+            }
+
+            // 布局内每一个音高都必须反查回自己的槽位（往返唯一）
+            for (int i = 0; i < n; i++)
+            {
+                int midi = LyreLayout.SlotToMidi(kind, i, baseMidi);
+                Check(LyreLayout.MidiToSlot(kind, midi, baseMidi) == i, $"{kind} 往返映射失败 slot={i}");
+            }
+            // F# 正好处于 F 与 G 中间；两种屏幕行序相反，平局都应固定取低音 F。
+            int tieSlot = LyreLayout.MidiToSlot(kind, baseMidi + 6, baseMidi);
+            Check(LyreLayout.SlotToMidi(kind, tieSlot, baseMidi) == baseMidi + 5,
+                  $"{kind} 半音距离平局应取低音 F");
+
+            // 低音行锚点：两套布局的最底音都是 baseMidi
+            int anchor = LyreLayout.AnchorMidi(4);
+            Check(anchor == 60, $"八度 4 的锚点应为 C4=60，实际 {anchor}");
+            Check(LyreLayout.SlotToMidi(kind, kind == LyreKind.Genshin21 ? 14 : 0, anchor) == anchor,
+                  $"{kind} 最低键应等于锚点音高");
+        }
+    }
+
+    /// <summary>
+    /// 弦乐跟弹折叠：映射到 21/15 键后既要合法，又要保留原曲音域（放得下就不移调）。
+    /// 同时守住既有 <see cref="SongBuilder.FoldToKeyboard"/> 的行为（不回归）。
+    /// </summary>
+    private static void TestLyreFold()
+    {
+        const int octave = 4;
+        int anchor = LyreLayout.AnchorMidi(octave);   // 两套布局的最低 do 都是同一个锚点
+        var kinds = new[] { LyreKind.Genshin21, LyreKind.Sky15 };
+
+        foreach (var def in SongLibrary.Items)
+        {
+            foreach (var kind in kinds)
+            {
+                int baseMidi = LyreLayout.AnchorMidi(octave);
+                int slots = LyreLayout.SlotCount(kind);
+                int lo = baseMidi, hi = baseMidi + LyreLayout.SpanSemitones(kind);
+
+                var song = SongBuilder.FromDefinition(def, withAccompaniment: true);
+                int bassBefore = 0;
+                foreach (var n in song.Notes) if (n.Bass) bassBefore++;
+                SongBuilder.FoldToLyre(song, kind, octave);
+
+                int melody = 0, bass = 0;
+                foreach (var n in song.Notes)
+                {
+                    if (n.Bass)
+                    {
+                        bass++;
+                        Check(n.Slot == -1, $"{def.Id}/{kind} 伴奏不应占琴键槽位");
+                        Check(n.KeyMidi == n.Midi, $"{def.Id}/{kind} 伴奏不应改变音高");
+                        continue;
+                    }
+                    melody++;
+                    Check(n.Slot >= 0 && n.Slot < slots, $"{def.Id}/{kind} 槽位越界：{n.Slot}");
+                    Check(n.KeyMidi == LyreLayout.SlotToMidi(kind, n.Slot, baseMidi),
+                          $"{def.Id}/{kind} KeyMidi 与槽位不符");
+                    Check(n.KeyMidi >= lo && n.KeyMidi <= hi, $"{def.Id}/{kind} KeyMidi 越界：{n.KeyMidi}");
+                    Check(LyreLayout.IsDiatonicMidi(n.KeyMidi), $"{def.Id}/{kind} KeyMidi 非自然音阶");
+                }
+                Check(melody > 0, $"{def.Id}/{kind} 应有旋律音符");
+                Check(bass == bassBefore, $"{def.Id}/{kind} 折叠不应增删伴奏音符");
+                Check(song.Snapped >= 0 && song.Folded >= 0, $"{def.Id}/{kind} 吸附/折叠计数不应为负");
+            }
+        }
+
+        // 手工构造：旋律 + 低音，覆盖"含低音/伴奏的歌"与双向反查
+        var manual = new Song { Name = "手工" };
+        manual.Notes.Add(new SongNote { Time = 0.0, Midi = 60 });      // C4
+        manual.Notes.Add(new SongNote { Time = 0.5, Midi = 62 });      // D4
+        manual.Notes.Add(new SongNote { Time = 1.0, Midi = 64 });      // E4
+        manual.Notes.Add(new SongNote { Time = 0.0, Midi = 36, Bass = true, Velocity = 0.4f });
+        manual.Notes.Add(new SongNote { Time = 1.0, Midi = 43, Bass = true, Velocity = 0.4f });
+
+        var manualSong = SongBuilder.FromRecording(manual.Notes, "手工");
+        SongBuilder.FoldToLyre(manualSong, LyreKind.Genshin21, octave);
+        Check(manualSong.Snapped == 0 && manualSong.Folded == 0, "C4–E4 在 21 键内不应吸附也不应折叠");
+        foreach (var n in manualSong.Notes)
+        {
+            if (n.Bass)
+            {
+                Check(n.Slot == -1, "低音声部不应占槽位");
+                Check(n.Midi == 36 || n.Midi == 43, "低音声部音高应保持不变");
+                continue;
+            }
+            // 实际映射反查：按 KeyMidi 反查槽位应与 Slot 一致
+            Check(LyreLayout.MidiToSlot(LyreKind.Genshin21, n.KeyMidi, anchor) == n.Slot,
+                  "21 键实际映射反查不一致");
+        }
+
+        SongBuilder.FoldToLyre(manualSong, LyreKind.Sky15, octave);
+        foreach (var n in manualSong.Notes)
+        {
+            if (n.Bass) { Check(n.Slot == -1, "光遇：低音声部不应占槽位"); continue; }
+            Check(LyreLayout.MidiToSlot(LyreKind.Sky15, n.KeyMidi, anchor) == n.Slot,
+                  "15 键实际映射反查不一致");
+        }
+
+        // "放得下就不移调"：C4–G4 用锚点八度 4 时应留在原八度
+        var fits = SongBuilder.FromRecording(new List<SongNote>
+        {
+            new() { Time = 0.0, Midi = 60 },
+            new() { Time = 0.5, Midi = 67 },
+        }, "fits");
+        SongBuilder.FoldToLyre(fits, LyreKind.Genshin21, octave);
+        Check(fits.Folded == 0, "C4–G4 在 21 键内不应折叠");
+        Check(fits.Notes[0].KeyMidi == 60 && fits.Notes[1].KeyMidi == 67, "在音域内应保持原音高");
+
+        // 整体低于所选最低 C5 两个八度，应整曲移到 C5（而不是逐音乱折）
+        var low = SongBuilder.FromRecording(new List<SongNote>
+        {
+            new() { Time = 0.0, Midi = 48 },
+            new() { Time = 0.5, Midi = 55 },
+        }, "low");
+        SongBuilder.FoldToLyre(low, LyreKind.Genshin21, 5);   // 锚点 C5=72，48/55 整体低两个八度
+        Check(low.Folded == 0, "整体低一个八度应通过整曲移调解决，不该逐音折叠");
+        Check(low.Notes[0].KeyMidi == 72 && low.Notes[1].KeyMidi == 79, $"整体应上移 24 半音，实际 {low.Notes[0].KeyMidi}/{low.Notes[1].KeyMidi}");
+
+        // 越界音：极端音高应折叠回音域，计数 > 0，且映射仍合法
+        var extreme = SongBuilder.FromRecording(new List<SongNote>
+        {
+            new() { Time = 0.0, Midi = 12 },
+            new() { Time = 0.5, Midi = 60 },
+            new() { Time = 1.0, Midi = 120 },
+        }, "extreme");
+        SongBuilder.FoldToLyre(extreme, LyreKind.Genshin21, octave);
+        Check(extreme.Folded > 0, "极端音域应产生折叠计数");
+        foreach (var n in extreme.Notes)
+        {
+            Check(n.Slot >= 0 && n.Slot < 21, $"极端音高槽位应合法，实际 {n.Slot}");
+            Check(LyreLayout.MidiToSlot(LyreKind.Genshin21, n.KeyMidi, anchor) == n.Slot, "极端音高反查应一致");
+            Check(n.KeyMidi % 12 == n.Midi % 12, $"极端 C 音应按八度折回，不能被夹成边缘音：{n.Midi} → {n.KeyMidi}");
+        }
+
+        // 半音吸附：非音阶音（A#4=70、C#4=61）应吸附到最近自然音并计入 Snapped
+        var chromatic = SongBuilder.FromRecording(new List<SongNote>
+        {
+            new() { Time = 0.0, Midi = 70 },   // A#4，吸附到最近自然音
+            new() { Time = 0.5, Midi = 61 },   // C#4 → do 之上，吸附
+        }, "chromatic");
+        SongBuilder.FoldToLyre(chromatic, LyreKind.Genshin21, octave);
+        Check(chromatic.Snapped == 2, $"两个非音阶音都应计入吸附，实际 {chromatic.Snapped}");
+        Check(chromatic.Folded == 0, "音域内的吸附不应计入折叠");
+        Check(LyreLayout.IsDiatonicMidi(chromatic.Notes[0].KeyMidi) && LyreLayout.IsDiatonicMidi(chromatic.Notes[1].KeyMidi),
+              "吸附后应落在自然音阶上");
+
+        // 空曲 / 仅伴奏：不应抛异常、不应留下非法槽位
+        var empty = SongBuilder.FromRecording(new List<SongNote>(), "空");
+        SongBuilder.FoldToLyre(empty, LyreKind.Sky15, octave);
+        Check(empty.Snapped == 0 && empty.Folded == 0, "空曲折叠计数应为 0");
+
+        var bassOnly = SongBuilder.FromRecording(new List<SongNote>
+        {
+            new() { Time = 0.0, Midi = 40, Bass = true },
+        }, "仅伴奏");
+        SongBuilder.FoldToLyre(bassOnly, LyreKind.Sky15, octave);
+        Check(bassOnly.Notes[0].Slot == -1, "仅伴奏的曲子不应占槽位");
+
+        // 两次折叠之间必须重置计数（否则会累加）
+        var again = SongBuilder.FromDefinition(SongLibrary.Get("twinkle")!, false);
+        SongBuilder.FoldToLyre(again, LyreKind.Genshin21, octave);
+        int firstSnapped = again.Snapped, firstFolded = again.Folded;
+        SongBuilder.FoldToLyre(again, LyreKind.Genshin21, octave);
+        Check(again.Snapped == firstSnapped && again.Folded == firstFolded, "重复折叠不应累加计数");
+
+        // 旧模式无回归：FoldToKeyboard 的槽位/音高仍与 ScaleMath 一致
+        var legacySnap = SongBuilder.FromDefinition(SongLibrary.Get("scale")!, false);
+        SongBuilder.FoldToKeyboard(legacySnap, snap: true, octave: 4);
+        foreach (var n in legacySnap.Notes)
+        {
+            if (n.Bass) continue;
+            Check(n.Slot >= 0 && n.Slot <= 12, $"五声槽位越界：{n.Slot}");
+            Check(n.KeyMidi == ScaleMath.SlotToMidi(n.Slot, 0, true, 4), "五声 KeyMidi 与槽位不符（回归）");
+            Check(ScaleMath.IsInScale(n.KeyMidi, 4), "五声吸附后应在音阶内（回归）");
+        }
+        var legacyChroma = SongBuilder.FromDefinition(SongLibrary.Get("scale")!, false);
+        SongBuilder.FoldToKeyboard(legacyChroma, snap: false, octave: 4);
+        foreach (var n in legacyChroma.Notes)
+        {
+            if (n.Bass) continue;
+            Check(n.Slot >= 0 && n.Slot <= 24, $"半音槽位越界：{n.Slot}");
+            Check(n.KeyMidi == ScaleMath.SlotToMidi(n.Slot, 0, false, 4), "半音 KeyMidi 与槽位不符（回归）");
+        }
+        Check(SongBuilder.ChooseShift(60, 69, 60, 28, 64, 14) == 0, "ChooseShift 行为不应改变（回归）");
+    }
+    // ============================ E3/E4 覆盖 ============================
+
+    /// <summary>
+    /// E3 音色预设：槽位补齐、取值收敛（用户手改 json 也不能崩）。
+    /// E4 曲目扩充：确认新增曲目都被解析、标注齐全、音高在键盘可达范围。
+    /// </summary>
+    private static void PresetsAndSongs()
+    {
+        Console.WriteLine("\n[E] 预设与曲目");
+
+        // --- E3 预设 ---
+        var s = new SpireInstrumentSettings();
+        s.EnsurePresets();
+        Check(s.Presets.Count == SpireInstrumentSettings.MaxPresets,
+              $"预设槽应补齐到 {SpireInstrumentSettings.MaxPresets}，实际 {s.Presets.Count}");
+
+        foreach (var p in s.Presets)
+        {
+            Check(!string.IsNullOrWhiteSpace(p.InstrumentId), $"预设「{p.Name}」应有音色 id");
+            Check(InstrumentLibrary.Items.Any(i => i.Id == p.InstrumentId),
+                  $"预设「{p.Name}」的音色 id「{p.InstrumentId}」应存在于音色库");
+            Check(p.Octave >= 2 && p.Octave <= 6, $"预设「{p.Name}」八度应在 2..6");
+            Check(p.VolumePercent >= 0 && p.VolumePercent <= 100, $"预设「{p.Name}」音量应在 0..100");
+            Check(p.Layout is "Sky15" or "Genshin21", $"预设「{p.Name}」布局必须可演奏");
+        }
+        Check(new InstrumentPreset { ScaleSnap = false }.Normalize().Layout == "Genshin21",
+              "旧半音预设应迁移到原神布局");
+
+        // 越界输入要被收敛
+        var bad = new SpireInstrumentSettings();
+        bad.Presets = new List<InstrumentPreset>
+        {
+            new() { InstrumentId = "", Octave = 99, VolumePercent = -50 },
+        };
+        bad.EnsurePresets();
+        Check(bad.Presets.Count == SpireInstrumentSettings.MaxPresets, "越界预设也要补齐槽位");
+        Check(bad.Presets[0].Octave == 6, "越界八度应被收敛到 6");
+        Check(bad.Presets[0].VolumePercent == 0, "越界音量应被收敛到 0");
+        Check(bad.Presets[0].InstrumentId == "harp", "空音色 id 应回落到 harp");
+
+        // 出厂默认四槽应覆盖四种不同音色（否则预设没意义）
+        var ids = new HashSet<string>();
+        for (int i = 0; i < SpireInstrumentSettings.MaxPresets; i++)
+            ids.Add(InstrumentPreset.MakeDefault(i).InstrumentId);
+        Check(ids.Count == SpireInstrumentSettings.MaxPresets,
+              $"出厂预设应覆盖 {SpireInstrumentSettings.MaxPresets} 种不同音色，实际 {ids.Count}");
+
+        // --- E4 新增曲目 ---
+        string[] added = { "rowboat", "oldmac", "merrychristmas", "silentnight", "lullaby", "amazinggrace" };
+        foreach (var id in added)
+        {
+            var song = SongLibrary.Get(id);
+            Check(song != null, $"新增曲目 {id} 应存在");
+            if (song == null) continue;
+            Check(song.PublicDomain, $"新增曲目 {id} 必须标注公有领域（工坊审核红线）");
+            Check(!string.IsNullOrWhiteSpace(song.Credit), $"新增曲目 {id} 必须有版权出处标注");
+            Check(song.Bpm >= 40 && song.Bpm <= 200, $"新增曲目 {id} 的 BPM 应在 40..200");
+        }
     }
 
     // ============================ 工具 ============================

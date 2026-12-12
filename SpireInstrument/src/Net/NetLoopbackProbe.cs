@@ -43,6 +43,9 @@ public partial class NetLoopbackProbe : Node
     /// <summary>B 收到的音符数 —— **由主机转发而来，这一项证明两个玩家能互相听到**。</summary>
     public int ClientBReceived { get; private set; }
 
+    /// <summary>B 收到 A 的演奏者状态，验证音色同步消息实际经过主机转发。</summary>
+    public int ClientBStatesReceived { get; private set; }
+
     public string Status { get; private set; } = "init";
     public bool Finished { get; private set; }
     public string Error { get; private set; } = "";
@@ -73,9 +76,10 @@ public partial class NetLoopbackProbe : Node
                 HostReceived++;
                 Status = $"host-got#{msg.Seq}";
             });
+            _host.RegisterMessageHandler<PerformerStateMessage>((msg, sender) => { });
 
             _clientA = MakeClient(ClientANetId, out _enetA, n => ClientAReceived++);
-            _clientB = MakeClient(ClientBNetId, out _enetB, n => ClientBReceived++);
+            _clientB = MakeClient(ClientBNetId, out _enetB, n => ClientBReceived++, _ => ClientBStatesReceived++);
 
             Status = "connecting";
             _ = ConnectAsync(_enetA, ClientANetId);
@@ -89,12 +93,15 @@ public partial class NetLoopbackProbe : Node
         }
     }
 
-    private NetClientGameService MakeClient(ulong netId, out ENetClient enet, Action<NoteMessage> onNote)
+    private NetClientGameService MakeClient(ulong netId, out ENetClient enet, Action<NoteMessage> onNote,
+        Action<PerformerStateMessage>? onState = null)
     {
         var service = new NetClientGameService(PeerVersionInfo.LocalDefault());
         enet = new ENetClient(service);
         service.Initialize(enet, PlatformType.None);
         service.RegisterMessageHandler<NoteMessage>((msg, sender) => onNote(msg));
+        if (onState != null)
+            service.RegisterMessageHandler<PerformerStateMessage>((msg, sender) => onState(msg));
         return service;
     }
 
@@ -176,6 +183,15 @@ public partial class NetLoopbackProbe : Node
                     Seq = _seq,
                 });
 
+                _clientA.SendMessage(new PerformerStateMessage
+                {
+                    InstIndex = 3,
+                    Octave = 4,
+                    Transpose = 0,
+                    PlayMode = 0,
+                    Snap = true,
+                });
+
                 // 主机定向发给 A：验证主机 → 客机方向
                 _host.SendMessage(new NoteMessage
                 {
@@ -192,7 +208,7 @@ public partial class NetLoopbackProbe : Node
         }
 
         if (_elapsed > TimeoutSeconds ||
-            (HostReceived >= 2 && ClientAReceived >= 2 && ClientBReceived >= 2))
+            (HostReceived >= 2 && ClientAReceived >= 2 && ClientBReceived >= 2 && ClientBStatesReceived >= 1))
         {
             Finished = true;
             Status = "done";
@@ -200,7 +216,7 @@ public partial class NetLoopbackProbe : Node
     }
 
     public string Describe()
-        => $"host={HostReceived} clientA={ClientAReceived} clientB={ClientBReceived} " +
+        => $"host={HostReceived} clientA={ClientAReceived} clientB={ClientBReceived} clientBState={ClientBStatesReceived} " +
            $"status={Status} ready={_markedReady} " +
            $"connA={_clientA?.IsConnected} connB={_clientB?.IsConnected} err='{Error}'";
 

@@ -97,7 +97,38 @@ internal static class SelfTest
             case 20: StressProbe(tree); break;
             case 21: ShortSongStart(tree); break;
             case 22: ShortSongEnd(tree); break;
+            case 23: ShotAdvanced(tree); break;
+            case 24: SessionProbe.Run(tree, Check, () => ShotListener(tree)); break;
         }
+    }
+
+    private static void ShotListener(SceneTree tree)
+    {
+        if (DisplayServer.GetName() == "headless") { Finish(tree); return; }
+        var host = Ui.PanelHost.Instance;
+        var audience = host?.Session?.Audience;
+        if (audience == null) { Check(false, "listener services missing"); Finish(tree); return; }
+        audience.ReceiveState(new Net.PerformerStateMessage { InstIndex = 0 }, 9001);
+        audience.ReceiveSong(new Net.SongSyncMessage { Name = "Campfire melody", LeadSeconds = 0.05f,
+            Notes = new System.Collections.Generic.List<Net.SongNotePacket> { new() { Time = 0, Midi = 60, Duration = 3, Velocity = 90 } } }, 9001);
+        host!.SelfTestCollapse();
+        Schedule(tree, 0.6, () =>
+        {
+            Capture(tree, "10_listener_strip"); audience.Reset();
+            Core.ModSettings.CompletedQuickStart = true;
+            Core.ModSettings.UiScalePercent = 200;
+            tree.Root.ContentScaleSize = new Vector2I(1280,720);
+            tree.Root.Size = new Vector2I(1280,720);
+            host.SelfTestConfigure(Core.PanelSize.Standard, snap: false, inst: "harp");
+            Schedule(tree, 0.6, () =>
+            {
+                string probe = host.SelfTestUiScale();
+                Check(probe.Contains("fits=True"), "high-scale panel exceeds the actual viewport: " + probe);
+                GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] high-scale {probe}");
+                Capture(tree, "11_small_high_scale");
+                Finish(tree);
+            });
+        });
     }
 
     /// <summary>整曲收尾验收：播一首 1.2 秒的短曲，等它自然播完。</summary>
@@ -128,7 +159,7 @@ internal static class SelfTest
             Check(false, "短曲状态未返回 finished");
         }
 
-        Schedule(tree, 0.2, () => Step(tree, 12));
+        Schedule(tree, 0.2, () => Step(tree, 24));
     }
     /// <summary>压力边界验收：密集发声不爆声部池 / 不爆采样缓存。</summary>
     private static void StressProbe(SceneTree tree)
@@ -171,7 +202,7 @@ internal static class SelfTest
 
         Check(result.Contains("Play'") || result.Contains("Stop'"), $"play button not localized ({result})");
         Check(result.Contains("auto='Auto-play'"), $"模式按钮未译为英文（{result}）");
-        Check(result.Contains("status='Scale:"), $"状态行未译为英文（{result}）");
+        Check(result.Contains("status='Scale "), $"状态行未译为英文（{result}）");
 
         // 此时语言已被强制成英文，接着截一张英文界面图（工坊英文页面要用）
         Schedule(tree, 0.2, () => Step(tree, 19));
@@ -184,8 +215,6 @@ internal static class SelfTest
         if (host != null)
         {
             host.SelfTestConfigure(Core.PanelSize.Standard, snap: true, inst: "harp");
-            host.SelfTestCollapse();      // 先收起再展开，确保布局稳定
-            host.SelfTestCollapse();
         }
         Schedule(tree, 0.6, () =>
         {
@@ -226,6 +255,7 @@ internal static class SelfTest
         Check(clientAGot > 0, $"回环：A 没收到主机定向消息（{result}）");
         // 这一条是"两个玩家互相听到"的核心：A 发的音符被主机**转发**给了 B
         Check(clientBGot > 0, $"回环：B 没收到主机转发的音符 —— 两玩家互听不成立（{result}）");
+        Check((_loopback?.ClientBStatesReceived ?? 0) > 0, $"回环：B 没收到 A 的演奏者状态（{result}）");
 
         if (_loopback != null && GodotObject.IsInstanceValid(_loopback)) _loopback.QueueFree();
         _loopback = null;
@@ -297,7 +327,19 @@ internal static class SelfTest
         int voices = host?.SelfTestVoices() ?? -1;
         int baseline = host?.SelfTestSustainBaseline() ?? -1;
         GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] sustain-hold voices={voices} baseline={baseline}");
-        Check(voices > baseline, $"延音音色在 1.2 秒后仍在发声（voices={voices} baseline={baseline}，循环未生效）");
+        // 断言"延音探针本身仍在发声"，而不是比较总声部数 ——
+        // 试奏的一次性音会在这 1.2 秒内自然衰减完，总数会掉到基线以下（改短采样后就这样了）。
+        bool alive = host?.SelfTestSustainAlive() ?? false;
+        Check(alive, $"延音音色在 1.2 秒后已停止（循环未生效）voices={voices} baseline={baseline}");
+
+        if (Core.ModSettings.AutoDuckGameAudio && Core.ModSettings.GameDuckPercent > 0)
+        {
+            float gain = host?.Audio?.DuckGain ?? 1f;
+            float sfxDb = host?.Audio?.SfxDuckDb ?? 0f;
+            GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] duck gain={gain:F3} sfxDb={sfxDb:F2}");
+            Check(gain < 0.6f && sfxDb < -3f,
+                $"演奏时未压低游戏音效（gain={gain:F3} sfxDb={sfxDb:F2}）");
+        }
 
         string s = host != null ? host.SelfTestSustainRelease() : "sustain=missing";
         GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] {s}");
@@ -322,7 +364,7 @@ internal static class SelfTest
     {
         Configure(Core.PanelSize.Standard, snap: true, inst: "harp");
         Ui.PanelHost.Instance?.SelfTestPlayDemo();
-        Schedule(tree, 0.6, () => { Capture(tree, "01_standard_pentatonic"); Step(tree, 7); });
+        Schedule(tree, 0.6, () => { Capture(tree, "01_sky_standard"); Step(tree, 7); });
     }
 
     private static void ShotLarge(SceneTree tree)
@@ -334,26 +376,55 @@ internal static class SelfTest
     private static void ShotMini(SceneTree tree)
     {
         Configure(Core.PanelSize.Mini, snap: true, inst: "harp");
+
+        // 迷你档也必须显示**完整的 15/21 键**（旧版只塞了任意 8 键，这是明确要改掉的）
+        string probe = Ui.PanelHost.Instance?.SelfTestProbe() ?? "";
+        var mk = System.Text.RegularExpressions.Regex.Match(probe, @"keys=(\d+)/(\d+)");
+        bool full = mk.Success
+                    && mk.Groups[1].Value == mk.Groups[2].Value
+                    && (mk.Groups[1].Value == "15" || mk.Groups[1].Value == "21");
+        Check(full, $"迷你档琴键不全（{probe}）");
+
         Schedule(tree, 0.6, () => { Capture(tree, "03_mini"); Step(tree, 9); });
     }
 
     private static void ShotChromatic(SceneTree tree)
     {
         Configure(Core.PanelSize.Standard, snap: false, inst: "musicbox");
-        Schedule(tree, 0.6, () => { Capture(tree, "04_standard_chromatic"); Step(tree, 10); });
+        Schedule(tree, 0.6, () => { Capture(tree, "04_genshin_standard"); Step(tree, 10); });
     }
 
     private static void ShotChip(SceneTree tree)
     {
         Configure(Core.PanelSize.Standard, snap: true, inst: "chip");
-        Schedule(tree, 0.6, () => { Capture(tree, "05_standard_chip"); Step(tree, 11); });
+        Schedule(tree, 0.6, () => { Capture(tree, "05_standard_chip"); Step(tree, 23); });
+    }
+
+    /// <summary>高级设置展开态：15 种音色 / 预设 / 录音 / 节拍器 / 听众音量都必须还在（只是收起来了）。</summary>
+    private static void ShotAdvanced(SceneTree tree)
+    {
+        Configure(Core.PanelSize.Standard, snap: true, inst: "chip");
+        Ui.PanelHost.Instance?.SelfTestAdvanced(true);
+        Schedule(tree, 0.6, () =>
+        {
+            Capture(tree, "09_advanced_panel");
+            Ui.PanelHost.Instance?.SelfTestAdvanced(false);
+            Step(tree, 11);   // 接着收起面板，验证右下角音符图标
+        });
     }
 
     /// <summary>收起态：验证右下角的音符小图标（用户明确要求的默认收起形态）。</summary>
     private static void ShotDock(SceneTree tree)
     {
         Ui.PanelHost.Instance?.SelfTestCollapse();
-        Schedule(tree, 0.5, () => { Capture(tree, "06_dock_collapsed"); Step(tree, 15); });
+        Schedule(tree, 0.5, () =>
+        {
+            Capture(tree, "06_dock_collapsed");
+            // 网页内嵌（WRY）路线已废弃并清理 —— 它创建的是**原生子窗口**，
+            // 会被游戏的 DXGI flip 链盖住（看不见）却仍然吃掉鼠标输入 ✗
+            // 详见 DESIGN.md §21/§22。这里原来停 22 秒给外部截图，现在直接进下一步。
+            Step(tree, 15);
+        });
     }
 
     private static void Configure(Core.PanelSize size, bool snap, string inst)
@@ -392,6 +463,9 @@ internal static class SelfTest
 
         ProbeSettings();
         ProbeUiScale();
+        ProbeGameTheme();
+        Ui.RitsuThemeProbe.Run();
+        GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] gametex {Ui.GameTheme.Describe()}");
         ProbeNet();
 
         Schedule(tree, 0.5, () => Step(tree, 2));
@@ -401,6 +475,105 @@ internal static class SelfTest
     /// 联机验收：mod 自定义消息能否被游戏的序列化器与消息表接受。
     /// 这是联机功能的**关键集成点** —— 消息类型没被登记，联机就完全收不到东西。
     /// </summary>
+    /// <summary>探测游戏 UI 的主题资源：字体 / StyleBox / 主题名 —— 决定"去违和"该复用还是复刻。</summary>
+    private static void ProbeGameTheme()
+    {
+        var host = Ui.PanelHost.Instance;
+        if (host == null) { Check(false, "无宿主"); return; }
+
+        var queue = new System.Collections.Generic.Queue<Godot.Node>();
+        queue.Enqueue(host.GetTree().Root);
+        int visited = 0, themed = 0, ninePatch = 0, texRect = 0;
+        var lines = new System.Collections.Generic.List<string>();
+
+        while (queue.Count > 0 && visited < 4000 && themed < 6)
+        {
+            var n = queue.Dequeue();
+            visited++;
+            foreach (var ch in n.GetChildren()) queue.Enqueue(ch);
+
+            if (n is Godot.NinePatchRect) ninePatch++;
+            if (n is Godot.TextureRect) texRect++;
+            if (n is not Godot.Control c || c.Theme == null) continue;
+            themed++;
+            var th = c.Theme;
+            var fonts = th.GetFontList("font").Count() + th.GetFontList("normal_font").Count();
+            lines.Add($"theme@{c.GetPath()} name='{th.ResourceName}' fonts={fonts} " +
+                      $"hasPanel={th.HasStylebox("panel", "PanelContainer")} " +
+                      $"hasBtn={th.HasStylebox("normal", "Button")}");
+        }
+
+        // 项目级主题（游戏若在 project.godot 里设了 gui/theme/custom 就在这里）
+        var proj = Godot.ThemeDB.GetProjectTheme();
+        lines.Add($"projectTheme name='{proj?.ResourceName}' fonts={proj?.GetFontList("font").Count()} " +
+                  $"hasPanel={proj?.HasStylebox("panel", "PanelContainer")}");
+
+        // 游戏面板的实际样式参数（复刻用）：找第一个带 StyleBoxFlat 的 PanelContainer
+        var q2 = new System.Collections.Generic.Queue<Godot.Node>();
+        q2.Enqueue(host.GetTree().Root);
+        int scanned = 0, found = 0;
+        while (q2.Count > 0 && scanned < 4000 && found < 4)
+        {
+            var n = q2.Dequeue(); scanned++;
+            foreach (var ch in n.GetChildren()) q2.Enqueue(ch);
+            if (n is not Godot.PanelContainer pc) continue;
+            if (pc.GetThemeStylebox("panel") is not Godot.StyleBoxFlat sb) continue;
+            found++;
+            lines.Add($"panel@{pc.GetPath()} bg={sb.BgColor.ToHtml(false)} " +
+                      $"corner={sb.CornerRadiusTopLeft:F0} border={sb.BorderWidthTop:F0} " +
+                      $"borderColor={sb.BorderColor.ToHtml(false)}");
+        }
+        lines.Add($"panelsScanned={scanned} panelsFound={found}");
+
+        GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] gametheme visited={visited} themed={themed}");
+        foreach (var l in lines) GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST]   {l}");
+        // 实测：游戏不用 Godot Theme（themed=0），视觉来自贴图/自定义绘制 —— 记录为已知事实，不做断言
+        GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST]   ninepatch={ninePatch} texture={texRect} themeBased={themed}");
+
+        // 游戏贴图的资源路径 —— 拿到路径就能直接 GD.Load 复用它的美术（"去违和"的关键）
+        var q3 = new System.Collections.Generic.Queue<Godot.Node>();
+        q3.Enqueue(host.GetTree().Root);
+        int seen = 0, shown = 0;
+        var paths = new System.Collections.Generic.List<string>();
+        while (q3.Count > 0 && seen < 4000 && shown < 12)
+        {
+            var n = q3.Dequeue(); seen++;
+            foreach (var ch in n.GetChildren()) q3.Enqueue(ch);
+            if (n is not Godot.TextureRect tr || tr.Texture == null) continue;
+            string rp = tr.Texture.ResourcePath;
+            if (string.IsNullOrEmpty(rp)) continue;
+            if (rp.Contains("SpireInstrument")) continue;
+            shown++;
+            paths.Add($"{tr.Name}={rp}");
+        }
+        GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST]   texPaths({shown}): {string.Join(" | ", paths)}");
+
+        // 列出游戏的通用 UI 贴图目录（Godot 的 DirAccess 能读打包资源）
+        foreach (string dir in new[] { "res://images/packed/common_ui", "res://images/ui", "res://images/packed" })
+        {
+            try
+            {
+                using var d = Godot.DirAccess.Open(dir);
+                if (d == null) { GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST]   dir {dir} = <打不开>"); continue; }
+                var files = d.GetFiles();
+                var dirs = d.GetDirectories();
+                GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST]   dir {dir}: {files.Length} 文件, {dirs.Length} 子目录");
+                if (files.Length > 0)
+                {
+                    var take = new System.Collections.Generic.List<string>();
+                    for (int i = 0; i < files.Length && i < 40; i++) take.Add(files[i]);
+                    GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST]     files: {string.Join(", ", take)}");
+                }
+                if (dirs.Length > 0)
+                {
+                    var take = new System.Collections.Generic.List<string>();
+                    for (int i = 0; i < dirs.Length && i < 25; i++) take.Add(dirs[i]);
+                    GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST]     subdirs: {string.Join(", ", take)}");
+                }
+            }
+            catch (System.Exception e) { GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST]   dir {dir} 异常: {e.Message}"); }
+        }
+    }
     /// <summary>面板尺寸与 UI 缩放（排查高分屏偏小用）。</summary>
     private static void ProbeUiScale()
     {
@@ -438,7 +611,9 @@ internal static class SelfTest
                     && reloaded.AudienceVolumePercent == before.AudienceVolumePercent
                     && reloaded.MuteAudience == before.MuteAudience
                     && reloaded.PlayMode == before.PlayMode
-                    && reloaded.LastSongId == before.LastSongId;
+                    && reloaded.LastSongId == before.LastSongId
+                    && reloaded.AutoDuckGameAudio == before.AutoDuckGameAudio
+                    && reloaded.GameDuckPercent == before.GameDuckPercent;
 
         GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] settings save={saved} roundtrip={same} " +
                  $"{Core.ModSettings.Describe()} path={Core.SettingsStore.AbsolutePath()}");
@@ -452,15 +627,48 @@ internal static class SelfTest
         string probe = host != null ? host.SelfTestProbe() : "panel=missing";
         GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] {probe}");
 
-        // 探测串形如：panel=True keys=13/13 insts=9/9 voices=3 played=3 ex=false snap=True oct=4 dock=...
+        string mix = host?.Audio?.SelfTestMixProbe() ?? "bus=missing";
+        GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] mix {mix}");
+        Check(mix.Contains("bus=SpireInstrument") && mix.Contains("send=Master") && mix.Contains("sfxEffect=True"),
+            $"乐器独立总线或游戏音效压低链路未安装（{mix}）");
+
+        // 探测串形如：panel=True layout=Sky15 keys=15/15 insts=15/15 voices=3 played=3 ex=false snap=True oct=4
+        //             adv=False open=True dock=... minsize=1242x603 size=1242x603
         // 注意：ex 表示"播放过程中抛异常"，所以成功条件是 ex=false
         int expectedInsts = Audio.InstrumentLibrary.Items.Count;
         Check(probe.Contains("panel=True"), "panel built");
         Check(!probe.Contains("keys=0/"), "keyboard has keys");
-        Check(!probe.Contains("keys=13/25") && !probe.Contains("keys=25/13"), "key count matches scale mode");
         Check(probe.Contains($"insts={expectedInsts}/{expectedInsts}"), $"all {expectedInsts} instruments listed");
         Check(!probe.Contains("voices=0"), "voices produced sound");
-        Check(probe.Contains("ex=false"), "exception thrown while playing");
+        Check(probe.Contains("ex=False", StringComparison.OrdinalIgnoreCase), "exception thrown while playing");
+
+        // ★ 新琴盘验收：键数必须是 15（光遇 3×5）或 21（原神 3×7），且"几个键配置了就在画几个"
+        var km = System.Text.RegularExpressions.Regex.Match(probe, @"keys=(\d+)/(\d+)");
+        bool keyOk = km.Success
+                     && km.Groups[1].Value == km.Groups[2].Value
+                     && (km.Groups[1].Value == "15" || km.Groups[1].Value == "21");
+        Check(keyOk, $"琴盘键数不是 15/21 的完整布局（{probe}）");
+
+        // 面板尺寸/可见性也得能被解析出来（验收条目明确要求）
+        Check(probe.Contains("layout=") && probe.Contains("adv=") && probe.Contains("open="), "layout/advanced/visibility reported");
+        // 注意用 (?<!min) 避开同一行前面的 minsize=…（否则正则先匹配到 minsize）
+        var pm = System.Text.RegularExpressions.Regex.Match(probe, @"(?<!min)size=(\d+)x(\d+)");
+        Check(pm.Success && int.Parse(pm.Groups[1].Value) > 400 && int.Parse(pm.Groups[2].Value) > 200,
+              $"面板尺寸异常（{probe}）");
+
+        // 无渲染器时也必须实际切过两种布局，验证键数和按下/松开路径。
+        foreach (var layout in new[] { (Sky: true, Name: "Sky15", Keys: "15/15"), (Sky: false, Name: "Genshin21", Keys: "21/21") })
+        {
+            host?.SelfTestConfigure(Core.PanelSize.Standard, layout.Sky, "harp");
+            string layoutProbe = host?.SelfTestProbe() ?? "panel=missing";
+            string inputProbe = host?.SelfTestInputRoundTrip() ?? "input=missing";
+            GD.Print($"{SpireInstrumentMod.LogTag} [SELFTEST] layout {layoutProbe} {inputProbe}");
+            Check(layoutProbe.Contains($"layout={layout.Name}") && layoutProbe.Contains($"keys={layout.Keys}"),
+                  $"{layout.Name} 琴盘不完整（{layoutProbe}）");
+            Check(inputProbe.Contains("pressed=True") && inputProbe.Contains("released=True"),
+                  $"{layout.Name} 按下/松开没有闭环（{inputProbe}）");
+        }
+        host?.SelfTestConfigure(Core.PanelSize.Standard, snap: true, inst: "harp");
 
         // 接下来先验延音类（两种模式都能验），截图巡游只在有渲染器时跑
         Schedule(tree, 1.0, () => Step(tree, 3));

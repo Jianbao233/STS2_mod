@@ -41,7 +41,7 @@ public sealed class LearnJudge
     {
         get
         {
-            int total = Hits + Misses;
+            int total = Hits + Misses + AutoPlayed;
             return total == 0 ? 0 : (double)Hits / total;
         }
     }
@@ -85,6 +85,7 @@ public sealed class LearnJudge
             {
                 n.State = NoteState.Auto;
                 AutoPlayed++;
+                Combo = 0;
                 autoPlay?.Add(n);
             }
             else

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using SpireInstrument.Core;
 
@@ -125,12 +125,38 @@ public static class SongBuilder
         var song = new Song { Name = name };
         if (notes == null || notes.Count == 0) { song.Duration = 0; return song; }
 
-        foreach (var n in notes) song.Notes.Add(n);
+        foreach (var n in notes) song.Notes.Add(CopyNote(n));
         song.Notes.Sort((a, b) => a.Time.CompareTo(b.Time));
 
         double last = 0;
-        foreach (var n in song.Notes) if (n.Time > last) last = n.Time;
-        song.Duration = last + 1.2;
+        foreach (var n in song.Notes) last = Math.Max(last, n.Time + n.Duration);
+        song.Duration = last;
+        return song;
+    }
+
+    public static SongNote CopyNote(SongNote n, bool playablePitch = false) => new()
+    {
+        Time = n.Time, Midi = playablePitch && !n.Bass && n.Slot >= 0 ? n.KeyMidi : n.Midi,
+        Duration = n.Duration, Velocity = n.Velocity, Bass = n.Bass,
+        KeyMidi = n.KeyMidi, Slot = n.Slot,
+    };
+
+    public static Song Snapshot(Song source, bool playablePitch = false, double rate = 1)
+    {
+        rate = Math.Clamp(rate, 0.5, 1.5);
+        var song = new Song { Name = source.Name, Imported = source.Imported,
+            Snapped = source.Snapped, Folded = source.Folded };
+        double end = 0;
+        foreach (var n in source.Notes)
+        {
+            var copy = CopyNote(n, playablePitch);
+            song.Notes.Add(new SongNote { Time = copy.Time / rate, Midi = copy.Midi,
+                Duration = copy.Duration / rate, Velocity = copy.Velocity, Bass = copy.Bass,
+                Slot = copy.Slot, KeyMidi = copy.KeyMidi });
+            end = Math.Max(end, (copy.Time + copy.Duration) / rate);
+        }
+        song.Notes.Sort((a,b) => a.Time.CompareTo(b.Time));
+        song.Duration = Math.Max(source.Duration / rate, end);
         return song;
     }
 
@@ -272,6 +298,62 @@ public static class SongBuilder
             while (s > 24) { s -= 12; song.Folded++; }
             n.Slot = s;
             n.KeyMidi = lo + s;
+        }
+    }
+
+    /// <summary>
+    /// 把曲子的旋律映射到**弦乐布局**的槽位（跟弹模式 + 琴键视觉用）。
+    ///
+    /// 与 <see cref="FoldToKeyboard"/> 同样的取舍：
+    ///   * 曲子在布局音域内就**不动八度**（"放得下就不移调"，新手不该被推到高音区）；
+    ///   * 越界的音符按八度折叠回音域（计入 <see cref="Song.Folded"/>）；
+    ///   * 布局全是自然音阶，所以非音阶音会被吸附到最近的自然音（计入 <see cref="Song.Snapped"/>）。
+    ///
+    /// 伴奏（<see cref="SongNote.Bass"/>）保持原音高、不占槽位（<c>Slot = -1</c>），
+    /// 与 <see cref="FoldToKeyboard"/> 的 Bass 语义完全一致。
+    /// 结果写入 <see cref="SongNote.Slot"/> 与 <see cref="SongNote.KeyMidi"/>，
+    /// 不改变 <see cref="SongNote.Midi"/>（实际要按下的音高看 <see cref="SongNote.KeyMidi"/>）。
+    /// </summary>
+    public static void FoldToLyre(Song song, LyreKind kind, int octave)
+    {
+        song.Snapped = 0;
+        song.Folded = 0;
+
+        int baseMidi = LyreLayout.AnchorMidi(octave);
+        int span = LyreLayout.SpanSemitones(kind);
+        int centerOffset = span / 2;
+
+        int mn = int.MaxValue, mx = int.MinValue;
+        int melodyCount = 0;
+        var mids = new List<int>();
+        foreach (var n in song.Notes)
+        {
+            if (n.Bass) continue;
+            melodyCount++;
+            mids.Add(n.Midi);
+            if (n.Midi < mn) mn = n.Midi;
+            if (n.Midi > mx) mx = n.Midi;
+        }
+        if (melodyCount == 0) return;
+
+        mids.Sort();
+        int median = mids[mids.Count / 2];
+        int shift = ChooseShift(mn, mx, baseMidi, span, median, centerOffset);
+
+        foreach (var n in song.Notes)
+        {
+            if (n.Bass) { n.Slot = -1; n.KeyMidi = n.Midi; continue; }
+
+            int midi = n.Midi + shift;
+            while (midi < baseMidi) { midi += 12; song.Folded++; }
+            while (midi > baseMidi + span) { midi -= 12; song.Folded++; }
+            int slot = LyreLayout.MidiToSlot(kind, midi, baseMidi);
+            int keyMidi = LyreLayout.SlotToMidi(kind, slot, baseMidi);
+
+            if (!LyreLayout.IsDiatonicMidi(midi)) song.Snapped++;
+
+            n.Slot = slot;
+            n.KeyMidi = keyMidi;
         }
     }
 

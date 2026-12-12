@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Godot;
 
 namespace SpireInstrument.Core;
@@ -130,11 +130,77 @@ public static class ModSettings
         set { if (Data.LastSongId != value) { Data.LastSongId = value; MarkDirty(); } }
     }
 
+    /// <summary>延音踏板（踩下＝松键后继续响）。</summary>
+    public static bool SustainPedal
+    {
+        get => Data.SustainPedal;
+        set { if (Data.SustainPedal != value) { Data.SustainPedal = value; MarkDirty(); } }
+    }
+
     /// <summary>我在战斗中时自动静音队友演奏。</summary>
     public static bool MuteAudienceInCombat
     {
         get => Data.MuteAudienceInCombat;
         set { if (Data.MuteAudienceInCombat != value) { Data.MuteAudienceInCombat = value; MarkDirty(); } }
+    }
+
+    /// <summary>演奏时自动压低其他游戏声音（默认开）。</summary>
+    public static bool AutoDuckGameAudio
+    {
+        get => Data.AutoDuckGameAudio;
+        set { if (Data.AutoDuckGameAudio != value) { Data.AutoDuckGameAudio = value; MarkDirty(); } }
+    }
+
+    /// <summary>压低强度百分比（0..90，默认 65）。关闭开关时数值仍保留、仍可修改。</summary>
+    public static int GameDuckPercent
+    {
+        get => Data.GameDuckPercent;
+        set
+        {
+            int pct = Math.Clamp(value, 0, SpireInstrumentSettings.MaxGameDuckPercent);
+            if (Data.GameDuckPercent != pct) { Data.GameDuckPercent = pct; MarkDirty(); }
+        }
+    }
+
+    /// <summary>
+    /// 琴盘布局（光遇 3×5 / 原神 3×7）。独立于旧版五声音阶开关。
+    /// </summary>
+    public static LyreKind Layout
+    {
+        get => Data.Layout == "Genshin21" ? LyreKind.Genshin21 : LyreKind.Sky15;
+        set
+        {
+            string name = value == LyreKind.Genshin21 ? "Genshin21" : "Sky15";
+            if (Data.Layout != name) { Data.Layout = name; MarkDirty(); }
+        }
+    }
+
+    /// <summary>高级面板是否展开（首屏只留演奏相关的东西）。</summary>
+    public static bool AdvancedOpen
+    {
+        get => Data.AdvancedOpen;
+        set { if (Data.AdvancedOpen != value) { Data.AdvancedOpen = value; MarkDirty(); } }
+    }
+
+    /// <summary>是否已经看过快速开始提示。</summary>
+    public static bool SeenWelcome
+    {
+        get => Data.SeenWelcome;
+        set { if (Data.SeenWelcome != value) { Data.SeenWelcome = value; MarkDirty(); } }
+    }
+
+    /// <summary>是否已经发出过第一个音。</summary>
+    public static bool FirstNotePlayed
+    {
+        get => Data.FirstNotePlayed;
+        set { if (Data.FirstNotePlayed != value) { Data.FirstNotePlayed = value; MarkDirty(); } }
+    }
+
+    /// <summary>是否完成过一次快速开始演奏。</summary>
+    public static bool CompletedQuickStart
+    {
+        get => Data.CompletedQuickStart;
+        set { if (Data.CompletedQuickStart != value) { Data.CompletedQuickStart = value; MarkDirty(); } }
     }
 
     /// <summary>面板与字号缩放（1.0–2.0）。</summary>
@@ -217,7 +283,8 @@ public static class ModSettings
 
     /// <summary>一行设置摘要（日志与自检用）。</summary>
     public static string Describe()
-        => $"inst={InstrumentId} snap={ScaleSnap} oct={Octave} vol={Data.VolumePercent} size={Data.PanelSize} " +
+        => $"inst={InstrumentId} snap={ScaleSnap} layout={Data.Layout} oct={Octave} vol={Data.VolumePercent} size={Data.PanelSize} " +
            $"visible={PanelVisible} key={Data.SummonKey} audience={Data.AudienceVolumePercent}" +
-           $"{(Data.MuteAudience ? "(muted)" : "")}";
+           $"{(Data.MuteAudience ? "(muted)" : "")} adv={AdvancedOpen} " +
+           $"duck={Data.AutoDuckGameAudio}/{Data.GameDuckPercent}%";
 }

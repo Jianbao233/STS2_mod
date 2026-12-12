@@ -9,7 +9,7 @@ using SpireInstrument.Songs;
 namespace SpireInstrument.Net;
 
 /// <summary>
-/// 联机层：注册/注销自定义消息、发送本机音符、把收到的音符交给 UI 播放。
+/// 联机层：注册/注销自定义消息，发送本机事件，并把远端事件交给听众会话。
 ///
 /// 网络服务实例会在"进房间 / 断线重连 / 退出对局"时更换，所以每帧比对一次实例，
 /// 变了就重新注册（否则会出现"第一局能听到、第二局听不到"这类幽灵问题）。
@@ -19,6 +19,20 @@ public sealed class InstrumentNet
     private INetGameService? _service;
     private bool _registered;
     private ushort _seq;
+    private bool _wasConnected;
+
+    /// <summary>
+    /// 网络服务覆盖（默认 null = 正常路径：<see cref="RunManager.Instance"/> 的 NetService）。
+    ///
+    /// 双进程验收驱动（<see cref="MpTestDriver"/>）用它注入**真实游戏进程里的那个服务实例**：
+    /// 无头测试时没有真实对局，RunManager.Instance.NetService 在大厅阶段仍是 null，
+    /// 只有把游戏自己建好的房间服务插进来，才能验证这几类消息真的能跨进程到达。
+    /// 正常运行（含单人、联机对局）不会被设置，行为与改动前完全一致 ✓
+    /// </summary>
+    public INetGameService? ServiceOverride { get; set; }
+
+    /// <summary>消息处理器是否已注册到当前服务（验收证据用）。</summary>
+    public bool HandlersRegistered => _registered;
 
     /// <summary>收到远端音符（消息, 发送者 NetId）。</summary>
     public event Action<NoteMessage, ulong>? NoteReceived;
@@ -26,29 +40,53 @@ public sealed class InstrumentNet
     /// <summary>收到远端曲谱。</summary>
     public event Action<SongSyncMessage, ulong>? SongReceived;
 
+    /// <summary>收到队友的演奏者状态（音色/八度/移调/模式）—— A1 音色同步 + E5 队友状态。</summary>
+    public event Action<PerformerStateMessage, ulong>? PerformerStateReceived;
+
+    /// <summary>收到队友的轻量社交反馈。</summary>
+    public event Action<ReactionMessage, ulong>? ReactionReceived;
+    public event Action? ConnectionChanged;
+
     public int SentNotes { get; private set; }
     public int ReceivedNotes { get; private set; }
     public int SentSongs { get; private set; }
     public int ReceivedSongs { get; private set; }
+    public int SentReactions { get; private set; }
+    public int ReceivedReactions { get; private set; }
     public string LastError { get; private set; } = "";
 
     public bool IsConnected => _service is { IsConnected: true };
 
     public string Describe()
-        => $"connected={IsConnected} sent={SentNotes} recv={ReceivedNotes} songs={SentSongs}/{ReceivedSongs}";
+        => $"connected={IsConnected} sent={SentNotes} recv={ReceivedNotes} songs={SentSongs}/{ReceivedSongs} " +
+           $"reactions={SentReactions}/{ReceivedReactions}";
 
     /// <summary>每帧调用：跟踪网络服务实例并维护处理器注册。</summary>
     public void Update()
     {
-        INetGameService? current = null;
-        try { current = RunManager.Instance?.NetService; }
-        catch { /* 对局未开始 / 实例未就绪 */ }
+        // 验收驱动可强制指定服务（大厅阶段 RunManager 还是 null）；默认仍是 RunManager 路径。
+        INetGameService? current = ServiceOverride;
+        if (current == null)
+        {
+            try { current = RunManager.Instance?.NetService; }
+            catch { /* 对局未开始 / 实例未就绪 */ }
+        }
 
-        if (ReferenceEquals(current, _service)) return;
+        if (ReferenceEquals(current, _service))
+        {
+            if (_wasConnected != IsConnected)
+            {
+                _wasConnected = IsConnected;
+                ConnectionChanged?.Invoke();
+            }
+            return;
+        }
 
         Unregister();
         _service = current;
         Register();
+        _wasConnected = IsConnected;
+        ConnectionChanged?.Invoke();
     }
 
     private void Register()
@@ -58,6 +96,8 @@ public sealed class InstrumentNet
         {
             _service.RegisterMessageHandler<NoteMessage>(HandleNote);
             _service.RegisterMessageHandler<SongSyncMessage>(HandleSong);
+            _service.RegisterMessageHandler<PerformerStateMessage>(HandlePerformerState);
+            _service.RegisterMessageHandler<ReactionMessage>(HandleReaction);
             _registered = true;
             GD.Print($"{SpireInstrumentMod.LogTag} net handlers registered (connected={_service.IsConnected}).");
         }
@@ -75,6 +115,8 @@ public sealed class InstrumentNet
         {
             _service.UnregisterMessageHandler<NoteMessage>(HandleNote);
             _service.UnregisterMessageHandler<SongSyncMessage>(HandleSong);
+            _service.UnregisterMessageHandler<PerformerStateMessage>(HandlePerformerState);
+            _service.UnregisterMessageHandler<ReactionMessage>(HandleReaction);
         }
         catch { /* 实例已失效，忽略 */ }
         _registered = false;
@@ -92,6 +134,38 @@ public sealed class InstrumentNet
         ReceivedSongs++;
         try { SongReceived?.Invoke(message, senderId); }
         catch (Exception e) { GD.PushWarning($"{SpireInstrumentMod.LogTag} song handler failed: {e.Message}"); }
+    }
+
+    private void HandlePerformerState(PerformerStateMessage message, ulong senderId)
+    {
+        try { PerformerStateReceived?.Invoke(message, senderId); }
+        catch (Exception e) { GD.PushWarning($"{SpireInstrumentMod.LogTag} performer-state handler failed: {e.Message}"); }
+    }
+
+    private void HandleReaction(ReactionMessage message, ulong senderId)
+    {
+        ReceivedReactions++;
+        try { ReactionReceived?.Invoke(message, senderId); }
+        catch (Exception e) { GD.PushWarning($"{SpireInstrumentMod.LogTag} reaction handler failed: {e.Message}"); }
+    }
+
+    /// <summary>
+    /// 广播自己的演奏者状态（切换音色/八度/移调/模式/吸附时调用）。
+    /// 队友据此用**你的音色**播放你的音符，而不是用它自己选的音色 ✗→✓
+    /// </summary>
+    public void SendPerformerState(int instIndex, int octave, int transpose, int playMode, bool snap)
+    {
+        if (!IsConnected || _service == null) return;
+        var msg = new PerformerStateMessage
+        {
+            InstIndex = (byte)Math.Clamp(instIndex, 0, 31),
+            Octave    = (byte)Math.Clamp(octave, 2, 6),
+            Transpose = (sbyte)Math.Clamp(transpose, -12, 12),
+            PlayMode  = (byte)Math.Clamp(playMode, 0, 3),
+            Snap      = snap,
+        };
+        try { _service.SendMessage(msg); }
+        catch (Exception e) { LastError = e.Message; }
     }
 
     /// <summary>发送一个音符事件（未联机时静默忽略）。</summary>
@@ -149,6 +223,38 @@ public sealed class InstrumentNet
         }
     }
 
+    /// <summary>An empty chart is a stop command; the existing wire format stays compatible.</summary>
+    public void SendSongStop() => SendSong(new Song(), 0f);
+
+    public string PlayerName(ulong id)
+    {
+        try
+        {
+            if (_service != null)
+            {
+                string name = MegaCrit.Sts2.Core.Platform.PlatformUtil.GetPlayerNameRaw(_service.Platform, id);
+                if (!string.IsNullOrWhiteSpace(name)) return name;
+            }
+        }
+        catch { }
+        string raw = id.ToString();
+        return "Player " + (raw.Length > 4 ? raw[^4..] : raw);
+    }
+
+    /// <summary>给当前演奏者发送一个小型反馈，失败时静默，不影响演奏链路。</summary>
+    public void SendReaction(byte kind)
+    {
+        if (!IsConnected || _service == null) return;
+
+        var msg = new ReactionMessage { Kind = (byte)Math.Clamp(kind, ReactionMessage.Clap, ReactionMessage.Heart) };
+        try
+        {
+            _service.SendMessage(msg);
+            SentReactions++;
+        }
+        catch (Exception e) { LastError = e.Message; }
+    }
+
     /// <summary>把收到的曲谱还原成可播放的 <see cref="Song"/>。</summary>
     public static Song ToSong(SongSyncMessage message)
     {
@@ -163,10 +269,10 @@ public sealed class InstrumentNet
                 Duration = Math.Max(0.05, p.Duration),
                 Velocity = p.Velocity / 127f,
             });
-            if (p.Time > last) last = p.Time;
+            last = Math.Max(last, p.Time + p.Duration);
         }
         song.Notes.Sort((a, b) => a.Time.CompareTo(b.Time));
-        song.Duration = last + 1.2;
+        song.Duration = last;
         return song;
     }
 
@@ -214,6 +320,16 @@ public sealed class InstrumentNet
                       && back2.Notes[0].Midi == 60 && back2.Notes[1].Midi == 64
                       && Math.Abs(back2.Notes[1].Time - 0.6f) < 1e-3;
 
+        // 社交反馈消息（2 bit）
+        var reaction = new ReactionMessage { Kind = ReactionMessage.Heart };
+        var wr = new PacketWriter();
+        reaction.Serialize(wr);
+        var br = new PacketReader();
+        br.Reset(wr.Buffer[..wr.BytePosition]);
+        var reactionBack = new ReactionMessage();
+        reactionBack.Deserialize(br);
+        bool reactionOk = reactionBack.Kind == ReactionMessage.Heart;
+
         // 消息类型是否被游戏登记（mod 自定义 INetMessage 的关键一步）
         bool registered;
         try
@@ -221,7 +337,11 @@ public sealed class InstrumentNet
             MessageTypes.Initialize();
             int id = MessageTypes.TypeToId<NoteMessage>();
             int id2 = MessageTypes.TypeToId<SongSyncMessage>();
-            registered = id >= 0 && id2 >= 0 && id != id2;
+            int id3 = MessageTypes.TypeToId<PerformerStateMessage>();
+            int id4 = MessageTypes.TypeToId<ReactionMessage>();
+            registered = id >= 0 && id2 >= 0 && id3 >= 0 && id4 >= 0
+                         && id != id2 && id != id3 && id != id4
+                         && id2 != id3 && id2 != id4 && id3 != id4;
         }
         catch (Exception e)
         {
@@ -229,6 +349,6 @@ public sealed class InstrumentNet
             GD.PushWarning($"{SpireInstrumentMod.LogTag} message type lookup failed: {e.Message}");
         }
 
-        return $"noteBytes={buffer.Length} noteRt={noteOk} songBytes={buf2.Length} songRt={songOk} registered={registered}";
+        return $"noteBytes={buffer.Length} noteRt={noteOk} songBytes={buf2.Length} songRt={songOk} reactionRt={reactionOk} registered={registered}";
     }
 }

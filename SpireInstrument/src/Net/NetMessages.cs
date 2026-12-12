@@ -61,6 +61,64 @@ public struct NoteMessage : INetMessage, IPacketSerializable
     public override string ToString() => $"Note({(Kind == KindOn ? "on" : "off")} {KeyIndex} v{Velocity} #{Seq})";
 }
 
+/// <summary>
+/// **演奏者状态消息** —— 演奏者切换 音色/八度/移调/模式/音阶吸附 时发一次。
+///
+/// 为什么不做进 <see cref="NoteMessage"/>：音色在一次演奏里几乎不变，
+/// 每个音符都多带 13 bit 是浪费 ✗ 而且"队友在用什么乐器"本身就是需要显示的信息 ✓
+/// 所以用一条独立的状态消息**同时解决两件事**：
+///   * A1 音色同步 —— 队友听到的音色与演奏者一致（原来用的是接收端自己的音色 ✗）
+///   * E5 队友面板状态 —— 可以显示"队友正在用大钢琴"
+///
+/// 体积：5 + 3 + 5 + 2 + 1 = **16 bit = 2 字节** ✓
+/// </summary>
+public struct PerformerStateMessage : INetMessage, IPacketSerializable
+{
+    /// <summary>音色序号（InstrumentLibrary 里的下标）。</summary>
+    public byte InstIndex;
+
+    /// <summary>八度 2..6（报文里存 0..4 的偏移）。</summary>
+    public byte Octave;
+
+    /// <summary>移调 -12..+12（报文里存 +16 偏移的 5 bit）。</summary>
+    public sbyte Transpose;
+
+    /// <summary>演奏模式：0=自由弹 1=自动演奏 2=跟弹。
+    /// （注意不能叫 Mode —— 那是 INetMessage 要求的传输模式属性，名字撞了会编译冲突 ✗）</summary>
+    public byte PlayMode;
+
+    /// <summary>音阶吸附开关。</summary>
+    public bool Snap;
+
+    public bool ShouldBroadcast => true;
+
+    public NetTransferMode Mode => NetTransferMode.Reliable;
+
+    public LogLevel LogLevel => LogLevel.Debug;
+
+    public bool ShouldBuffer => false;
+
+    public void Serialize(PacketWriter writer)
+    {
+        writer.WriteByte(InstIndex, 5);
+        writer.WriteByte((byte)System.Math.Clamp((int)Octave - 2, 0, 4), 3);
+        writer.WriteByte((byte)System.Math.Clamp((int)Transpose + 16, 0, 31), 5);
+        writer.WriteByte((byte)System.Math.Clamp((int)PlayMode, 0, 3), 2);
+        writer.WriteByte((byte)(Snap ? 1 : 0), 1);
+    }
+
+    public void Deserialize(PacketReader reader)
+    {
+        InstIndex = reader.ReadByte(5);
+        Octave = (byte)(reader.ReadByte(3) + 2);
+        Transpose = (sbyte)(reader.ReadByte(5) - 16);
+        PlayMode = reader.ReadByte(2);
+        Snap = reader.ReadByte(1) != 0;
+    }
+
+    public override string ToString()
+        => $"PerformerState(inst#{InstIndex} oct={Octave} tr={Transpose:+0;-0;0} mode={PlayMode} snap={Snap})";
+}
 /// <summary>曲谱里的一个音符（用于曲谱同步）。</summary>
 public struct SongNotePacket : IPacketSerializable
 {
@@ -127,4 +185,25 @@ public struct SongSyncMessage : INetMessage, IPacketSerializable
     }
 
     public override string ToString() => $"SongSync({Name} notes={Notes?.Count ?? 0} lead={LeadSeconds:F2}s)";
+}
+
+/// <summary>轻量社交反馈：观众给演奏者鼓掌/喝彩，不携带玩家输入内容。</summary>
+public struct ReactionMessage : INetMessage, IPacketSerializable
+{
+    public const byte Clap = 0;
+    public const byte Cheer = 1;
+    public const byte Heart = 2;
+
+    public byte Kind;
+
+    public bool ShouldBroadcast => true;
+    public NetTransferMode Mode => NetTransferMode.Reliable;
+    public LogLevel LogLevel => LogLevel.Debug;
+    public bool ShouldBuffer => false;
+
+    public void Serialize(PacketWriter writer) => writer.WriteByte(Kind, 2);
+
+    public void Deserialize(PacketReader reader) => Kind = reader.ReadByte(2);
+
+    public override string ToString() => $"Reaction({Kind})";
 }

@@ -1,4 +1,4 @@
-﻿namespace SpireInstrument.Songs;
+namespace SpireInstrument.Songs;
 
 /// <summary>
 /// 内置曲库。
@@ -119,6 +119,72 @@ public static class SongLibrary
             Melody =
                 "C4:1 D4:1 E4:1 G4:1 A4:1 C5:1 A4:1 G4:1 E4:1 D4:1 C4:2 " +
                 "C4:1 E4:1 G4:1 C5:1 G4:1 E4:1 C4:2",
+        },
+
+        // ============ E4 扩充：新增 6 首公有领域曲目 ============
+        // 选取标准：① 版权明确属公有领域；② 旋律在 C4~C5 内（默认八度就能弹）；
+        //           ③ 尽量贴合五声音阶（默认吸附开着时不会"跑调"）。
+        new SongDefinition
+        {
+            Id = "rowboat", Name = "划船歌", Bpm = 96, PublicDomain = true,
+            Credit = "美国传统童谣《Row, Row, Row Your Boat》(1852)，公有领域",
+            Melody =
+                "C4:1 C4:1 C4:1 D4:1 E4:2 " +
+                "E4:1 D4:1 E4:1 F4:1 G4:4 " +
+                "C5:1 C5:1 C5:1 G4:1 G4:1 G4:1 E4:1 E4:1 E4:1 C4:1 C4:1 C4:1 " +
+                "G4:1 F4:1 E4:1 D4:1 C4:4",
+        },
+        new SongDefinition
+        {
+            Id = "oldmac", Name = "老麦克唐纳", Bpm = 116, PublicDomain = true,
+            Credit = "美国传统童谣《Old MacDonald Had a Farm》，公有领域",
+            Melody =
+                "C4:1 C4:1 C4:1 G4:1 A4:1 A4:1 G4:2 " +
+                "E4:1 E4:1 D4:1 D4:1 C4:4 " +
+                "G4:1 G4:1 C4:1 C4:1 C4:1 G4:1 A4:1 A4:1 G4:2 " +
+                "E4:1 E4:1 D4:1 D4:1 C4:4",
+        },
+        new SongDefinition
+        {
+            Id = "merrychristmas", Name = "圣诞祝福歌", Bpm = 120, PublicDomain = true,
+            Credit = "英国传统圣诞颂歌《We Wish You a Merry Christmas》，公有领域",
+            Melody =
+                "C4:1 F4:1 F4:1 G4:1 F4:1 E4:1 D4:2 " +
+                "D4:1 G4:1 G4:1 A4:1 G4:1 F4:1 E4:2 " +
+                "E4:1 A4:1 A4:1 B4:1 A4:1 G4:1 F4:2 " +
+                "D4:1 C4:1 D4:1 G4:1 E4:1 C4:2",
+        },
+        new SongDefinition
+        {
+            Id = "silentnight", Name = "平安夜", Bpm = 72, PublicDomain = true,
+            Credit = "Gruber / Mohr《Silent Night》(1818)，公有领域",
+            Melody =
+                "G4:1.5 A4:0.5 G4:1 E4:3 " +
+                "G4:1.5 A4:0.5 G4:1 E4:3 " +
+                "D5:2 D5:1 B4:3 " +
+                "C5:2 C5:1 G4:3 " +
+                "A4:2 A4:1 C5:1 B4:1 A4:1 G4:1 A4:1 B4:1 C5:1 E4:1 " +
+                "G4:1 A4:1 G4:1 E4:1 D4:1 C4:1 E4:2",
+        },
+        new SongDefinition
+        {
+            Id = "lullaby", Name = "摇篮曲", Bpm = 76, PublicDomain = true,
+            Credit = "勃拉姆斯《Wiegenlied》(1868)，公有领域",
+            Melody =
+                "E4:1 E4:1 G4:2 E4:1 E4:1 G4:2 " +
+                "E4:1 G4:1 C5:1 B4:1 A4:1 A4:1 G4:2 " +
+                "D4:1 E4:1 F4:1 D4:1 D4:1 E4:1 F4:2 " +
+                "D4:1 F4:1 B4:1 A4:1 G4:1 B4:1 C5:2",
+        },
+        new SongDefinition
+        {
+            Id = "amazinggrace", Name = "奇异恩典", Bpm = 84, PublicDomain = true,
+            Credit = "英国传统圣诗《Amazing Grace》(1779)，公有领域",
+            Melody =
+                "C4:1 F4:2 A4:0.5 F4:0.5 A4:2 G4:1 F4:2 D4:2 " +
+                "C4:1 F4:2 A4:0.5 F4:0.5 A4:2 G4:1 C5:3 " +
+                "C5:1 D5:2 C5:0.5 A4:0.5 F4:2 G4:1 F4:2 D4:2 " +
+                "C4:1 F4:2 G4:0.5 F4:0.5 A4:2 G4:1 F4:2 C4:2",
         },
     };
 

@@ -13,9 +13,9 @@ public static class PanelLayout
     /// <summary>各档位的基准尺寸（未缩放、未夹取）。</summary>
     public static (float W, float H) BaseSize(PanelSize size, float miniHeight) => size switch
     {
-        PanelSize.Mini => (700f, miniHeight),
-        PanelSize.Large => (1320f, 600f),
-        _ => (1080f, 524f),
+        PanelSize.Mini => (650f, miniHeight),
+        PanelSize.Large => (1080f, 680f),
+        _ => (820f, 600f),
     };
 
     /// <summary>

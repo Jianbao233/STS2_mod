@@ -35,6 +35,10 @@ $version = ($csproj.Project.PropertyGroup.Version | Where-Object { $_ } | Select
 if (-not $version) { Die 'csproj 里找不到 <Version>' }
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
 if ($manifest.version -ne $version) { Die "manifest 版本 $($manifest.version) 与 csproj $version 不一致" }
+$modSource = Get-Content (Join-Path $root 'src\SpireInstrumentMod.cs') -Raw
+if ($modSource -notmatch ('ModVersion\s*=\s*"' + [regex]::Escape([string]$version) + '"')) {
+    Die "src/SpireInstrumentMod.cs 的 ModVersion 必须与 csproj $version 一致"
+}
 Write-Host "SpireInstrument v$version  ($Configuration)"
 
 $buildArgs = @('build', $proj, '-c', $Configuration, '--nologo')

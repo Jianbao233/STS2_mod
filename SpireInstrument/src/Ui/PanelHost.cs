@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Godot;
 using SpireInstrument.Audio;
 
@@ -20,6 +20,7 @@ public partial class PanelHost : CanvasLayer
     private InstrumentAudio? _audio;
     private Songs.SongPlayer? _player;
     private Net.InstrumentNet? _net;
+    public Songs.PerformanceSession? Session { get; private set; }
 
     /// <summary>供无头自检使用。</summary>
     public static PanelHost? Instance => _s_instance;
@@ -28,7 +29,12 @@ public partial class PanelHost : CanvasLayer
     public InstrumentAudio? Audio => _audio;
 
     /// <summary>供无头自检使用：返回一行可解析的探测串。</summary>
-    public string SelfTestProbe() => _panel != null ? _panel.SelfTestProbe() : "panel=missing";
+    public string SelfTestProbe()
+    {
+        if (_panel == null) return "panel=missing";
+
+        return _panel.SelfTestProbe();
+    }
 
     /// <summary>供截图巡游使用：把面板切到指定尺寸/音阶模式/音色。</summary>
     public void SelfTestConfigure(Core.PanelSize size, bool snap, string inst)
@@ -37,8 +43,18 @@ public partial class PanelHost : CanvasLayer
     /// <summary>供截图巡游使用：按下几个键，让截图里有"按下态 + 最近演奏"。</summary>
     public void SelfTestPlayDemo() => _panel?.SelfTestPlayDemo();
 
+    public string SelfTestInputRoundTrip() => _panel?.SelfTestInputRoundTrip() ?? "input=missing-panel";
+
+    internal bool SelfTestRebuildKeepsPlayback() => _panel?.SelfTestRebuildKeepsPlayback() ?? false;
+    internal bool SelfTestRecordingResizeStart() => _panel?.SelfTestRecordingResizeStart() ?? false;
+    internal void SelfTestRecordingResizeEnd() => _panel?.SelfTestRecordingResizeEnd();
+    internal bool SelfTestReplayPreservesSelection() => _panel?.SelfTestReplayPreservesSelection() ?? false;
+
     /// <summary>供截图巡游使用：收起面板（验证右下角音符小图标）。</summary>
     public void SelfTestCollapse() => _panel?.SetPanelVisible(false);
+
+    /// <summary>供截图巡游使用：开合高级设置面板。</summary>
+    public void SelfTestAdvanced(bool open) => _panel?.SetAdvancedOpen(open);
 
     /// <summary>供自检使用：起一个延音音色（循环采样）。</summary>
     public string SelfTestSustainStart() => _panel?.SelfTestSustainStart() ?? "sustain=missing";
@@ -51,6 +67,12 @@ public partial class PanelHost : CanvasLayer
 
     /// <summary>供自检使用：延音开始前的基线声部数。</summary>
     public int SelfTestSustainBaseline() => _panel?.SelfTestSustainBaseline() ?? -1;
+
+    /// <summary>供网页面板调用：按下/松开一个琴键（semi = 相对主音的半音偏移）。</summary>
+    public void WebKey(int semi, bool down) => _panel?.WebKey(semi, down);
+
+    /// <summary>供自检使用：延音探针是否仍在发声。</summary>
+    public bool SelfTestSustainAlive() => _panel?.SelfTestSustainAlive() ?? false;
 
     /// <summary>供自检使用：开始播放内置曲目。</summary>
     public string SelfTestSongStart() => _panel?.SelfTestSongStart() ?? "song=missing";
@@ -65,7 +87,15 @@ public partial class PanelHost : CanvasLayer
     public string SelfTestLocalizeProbe() => _panel?.SelfTestLocalizeProbe() ?? "localize=missing";
 
     /// <summary>供自检使用：视口尺寸与 UI 缩放系数。</summary>
-    public string SelfTestUiScale() => _panel?.SelfTestUiScale() ?? "ui=missing";
+    public string SelfTestUiScale()
+    {
+        if (_panel == null) return "ui=missing";
+        // ★ 同步读到的是**布局前**的尺寸（证据：keyStage 宽度为 0，布局后不可能）✗
+        //   延迟一帧再打一条，才是真实布局尺寸 ✓
+        Callable.From(() =>
+            GD.Print($"{SpireInstrumentMod.LogTag} [LAYOUT-REAL] {_panel.SelfTestUiScale()}")).CallDeferred();
+        return _panel.SelfTestUiScale();
+    }
 
     /// <summary>供自检使用：压力边界（密集发声 / 缓存淘汰）。</summary>
     public string SelfTestStress() => _panel?.SelfTestStress() ?? "stress=missing";
@@ -117,7 +147,10 @@ public partial class PanelHost : CanvasLayer
 
         _net = new Net.InstrumentNet();
 
-        _panel = new InstrumentPanel(_audio, _player, _net);
+        var session = new Songs.PerformanceSession(_audio, _player, _net) { Name = "PerformanceSession" };
+        Session = session;
+        AddChild(session);
+        _panel = new InstrumentPanel(_audio, _player, _net, session);
         AddChild(_panel);
 
         GD.Print($"{SpireInstrumentMod.LogTag} panel host ready. {Core.ModSettings.Describe()}");
@@ -133,23 +166,56 @@ public partial class PanelHost : CanvasLayer
     {
         if (_panel == null) return;
 
-        var summon = Core.ModSettings.SummonKey;
-        if (@event is InputEventKey key && key.Pressed && !key.Echo &&
-            (key.Keycode == summon || key.PhysicalKeycode == summon))
+        // ★ 输入优先级（v0.4 重设计）：
+        //   面板**打开**时一切按键先给琴盘 —— 默认召唤键 P 正好是光遇布局顶行第 5 个音
+        //   （Y U I O P），旧版在下面无条件抢走召唤键，导致面板打开后按 P 弹不响。
+        //   现在的规则：关闭时召唤键负责唤出；打开时琴键优先，只有"不在当前琴盘键位上"
+        //   的自定义召唤键才继续用来收起面板。
+        bool open = _panel.PanelOpen;
+
+        // 空格＝延音踏板（物理键优先；只在面板打开时截获，避免影响游戏操作）
+        if (open && @event is InputEventKey pedalKey &&
+            (pedalKey.PhysicalKeycode == Key.Space || pedalKey.Keycode == Key.Space))
         {
-            _panel.Toggle();
+            if (!pedalKey.Echo) _panel.SetPedalHeld(pedalKey.Pressed);
             GetViewport()?.SetInputAsHandled();
             return;
         }
 
-        if (_panel.Visible)
+        if (@event is not InputEventKey key) return;
+        var summon = Core.ModSettings.SummonKey;
+
+        if (open)
         {
-            if (@event is InputEventKey k)
+            // 琴键 / Esc / [ ] 走面板自己的键盘处理
+            if (_panel.HandleKey(key))
             {
-                // 浮窗打开时独占键盘输入，避免与游戏内快捷键冲突
-                if (_panel.HandleKey(k)) GetViewport()?.SetInputAsHandled();
+                GetViewport()?.SetInputAsHandled();
+                return;
             }
+
+            if (key.Pressed && !key.Echo && (key.PhysicalKeycode == summon || key.Keycode == summon))
+            {
+                _panel.SetPanelVisible(false);
+                GetViewport()?.SetInputAsHandled();
+            }
+            return;
         }
+
+        if (key.Pressed && !key.Echo && (key.PhysicalKeycode == summon || key.Keycode == summon))
+        {
+            // ★ 回退：网页面板（WRY）实测**无法作为游戏内浮层** ——
+            //   游戏用 DXGI flip-model 交换链，flip 画面会盖住子窗口，
+            //   结果是"吃了鼠标但画面不可见"。详见 DESIGN.md §21。
+            //   所以主入口恢复为手搓面板；网页面板代码保留但不再挂热键（见下）。
+            _panel.SetPanelVisible(true);
+            GetViewport()?.SetInputAsHandled();
+        }
+
+        // ★ 已摘除 O 键入口：WRY 的 WebView 会创建一个**铺满全屏的透明原生窗口**，
+        //   它吃掉所有鼠标输入、但画面被游戏的 DXGI flip 链盖住看不见 ——
+        //   表现为"游戏卡死"。详见 DESIGN.md §21/§22 的结论。
+        //   网页面板代码保留（WryLoader / WebPanel），但**不再挂任何热键**。
     }
 
     public override void _ExitTree()

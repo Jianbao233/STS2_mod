@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace SpireInstrument.Core;
@@ -90,8 +90,8 @@ public static class Strings
         ["曲目"] = "Song",
         ["▶ 播放"] = "▶ Play",
         ["■ 停止"] = "■ Stop",
-        ["打开歌曲文件夹：把 .mid 放进去就能导入（不放也行，内置 6 首）"] =
-            "Open the songs folder — drop a .mid in to import (optional; 6 songs are built in)",
+        ["打开歌曲文件夹：把 .mid 放进去就能导入（不放也行，内置 17 首）"] =
+            "Open the songs folder — drop a .mid in to import (optional; 17 songs are built in)",
         ["自由弹"] = "Free play",
         ["自动演奏"] = "Auto-play",
         ["跟弹"] = "Learn",
@@ -116,5 +116,11 @@ public static class Strings
             "Auto-play: pick a song and press Play — the mod performs it",
         ["跟弹引导：照着下落的方块按键，漏按会由辅助补音兜底"] =
             "Learn: press the keys as the blocks fall; missed notes are covered by the assist",
+
+        // 快速开始卡片（QuickStartFlow 的标题/说明写成这里的 key）
+        ["听示范"] = "Listen first",
+        ["跟弹引导"] = "Guided learn",
+        ["听示范：点 ▶ 就自动弹给你听，一句都不用按"] =
+            "Listen: press ▶ and the mod plays it for you — no keys needed",
     };
 }

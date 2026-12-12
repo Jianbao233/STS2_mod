@@ -1,0 +1,105 @@
+{
+  "$schema": "https://raw.githubusercontent.com/BAKAOLC/STS2-RitsuLib/main/schemas/ui/shell/v1/schema.json",
+  "themeFormatVersion": 1,
+  "themeVersion": 11,
+  "id": "spireinstrument-darkwood",
+  "displayName": "Spire Instrument · 暗木鎏金",
+  "inherits": "default",
+
+  "_comment": "把 ui-prototype.html 的「暗木鎏金」配色灌进 RitsuLib 的设计令牌体系。左侧是 RitsuLib 令牌名，右侧取自原型 CSS 变量。",
+
+  "core": {
+    "color": {
+      "scheme": {
+        "canvas": "#231B14",
+        "sidebar": "#100B07",
+        "inset": "#100B07",
+        "panel": "#2B2219",
+        "raised": "#2A2119",
+        "hover": "#3A2E20",
+        "overlay": "#241B14",
+
+        "selected": "#4A3A1E",
+        "selectedHover": "#5C4826",
+        "pressed": "#6F5628",
+
+        "primary": "#F6E0A4",
+        "body": "#EEE3CE",
+        "secondary": "#A4957C",
+        "muted": "#6B6052",
+        "focus": "#F6E0A4",
+
+        "accent": "#C6A358",
+        "accentHover": "#F6E0A4",
+
+        "border": "#755E38",
+        "divider": "#3A2E20",
+        "disabled": "#1A1410",
+        "disabledBorder": "#3A2E20",
+
+        "track": "#2A2119",
+        "thumb": "#C6A358",
+        "thumbHover": "#F6E0A4",
+        "thumbPressed": "#6F5628",
+
+        "successBg": "#1E3A22",
+        "success": "#9FD8A0",
+        "danger": "#E88A80",
+        "dangerBg": "#3A1E18",
+        "dangerHover": "#4E2A22",
+        "info": "#C6A358",
+        "warning": "#E8B96A"
+      }
+    }
+  },
+
+  "semantic": {
+    "metrics": {
+      "radius": {
+        "default": { "$value": 5, "$type": "dimension" },
+        "validation": { "$value": 5, "$type": "dimension" },
+        "overlay": { "$value": 5, "$type": "dimension" }
+      }
+    }
+  },
+
+  "components": {
+    "chromeMenu": {
+      "layout": { "cornerRadius": { "$value": 5, "$type": "dimension" } }
+    },
+    "sidebarCard": {
+      "layout": { "cornerRadius": { "$value": 5, "$type": "dimension" } }
+    },
+    "listShell": {
+      "layout": { "cornerRadius": { "$value": 5, "$type": "dimension" } }
+    },
+    "listItem": {
+      "layout": { "cornerRadius": { "$value": 3, "$type": "dimension" } }
+    },
+    "pill": {
+      "layout": { "cornerRadius": { "$value": 3, "$type": "dimension" } }
+    },
+    "entryField": {
+      "layout": { "cornerRadius": { "$value": 3, "$type": "dimension" } }
+    },
+    "surface": {
+      "layout": { "cornerRadius": { "$value": 5, "$type": "dimension" } }
+    },
+    "insetSurface": {
+      "layout": { "cornerRadius": { "$value": 3, "$type": "dimension" } }
+    },
+    "framedSurface": {
+      "layout": { "cornerRadius": { "$value": 5, "$type": "dimension" } }
+    },
+    "toggle": {
+      "switch": {
+        "track": { "layout": { "cornerRadius": { "$value": 10, "$type": "dimension" } } },
+        "thumb": { "layout": { "cornerRadius": { "$value": 7, "$type": "dimension" } } }
+      },
+      "layout": { "cornerRadius": { "$value": 10, "$type": "dimension" } }
+    },
+    "slider": {
+      "layout": { "grabber": { "cornerRadius": { "$value": 7, "$type": "dimension" } } }
+    }
+  }
+}

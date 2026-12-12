@@ -32,6 +32,8 @@ public partial class SongPlayer : Node
     private const double TailSeconds = 0.8;
 
     private readonly InstrumentAudio _audio;
+    private readonly string _owner;
+    private string _instrumentId = "harp";
     private readonly List<SongNote> _autoPlayBuffer = new();
 
     private Song? _song;
@@ -44,14 +46,20 @@ public partial class SongPlayer : Node
     private double _worstJitter;
     private double _lookahead = MinLookaheadSeconds;
 
-    public SongPlayer(InstrumentAudio audio)
+    public SongPlayer(InstrumentAudio audio, string owner = "local-song")
     {
         _audio = audio;
+        _owner = owner;
     }
 
     public bool IsPlaying => _playing;
     public Song? Current => _song;
     public LearnJudge? Judge { get; private set; }
+    public LearnJudge? LastJudge { get; private set; }
+    public string InstrumentId => _instrumentId;
+    public string VoiceOwner => _owner;
+    public PlayMode Mode => _mode;
+    public event Action? Completed;
 
     public double Position => _playing ? Now() - _startSeconds : 0;
 
@@ -78,12 +86,13 @@ public partial class SongPlayer : Node
     {
         Stop();
 
-        _song = song;
+        _song = SongBuilder.Snapshot(song);
+        _instrumentId = InstrumentLibrary.Get(instrumentId).Id;
         _mode = mode;
         _playing = mode != PlayMode.Free;
 
-        foreach (var n in song.Notes) n.State = NoteState.Pending;
-        Judge = mode == PlayMode.Learn ? new LearnJudge(song) : null;
+        LastJudge = null;
+        Judge = mode == PlayMode.Learn ? new LearnJudge(_song) : null;
 
         _nextIndex = 0;
         _jitterSum = 0;
@@ -100,6 +109,7 @@ public partial class SongPlayer : Node
 
     public void Stop()
     {
+        _audio.ReleaseOwned(_owner);
         _playing = false;
         _song = null;
         Judge = null;
@@ -120,11 +130,11 @@ public partial class SongPlayer : Node
         // ---- 自动演奏：把到点的音符排出去 ----
         if (_mode == PlayMode.Auto)
         {
-            var def = InstrumentLibrary.Get(Core.ModSettings.InstrumentId);
+            var def = InstrumentLibrary.Get(_instrumentId);
             while (_nextIndex < _song.Notes.Count && _song.Notes[_nextIndex].Time <= t + _lookahead)
             {
                 var n = _song.Notes[_nextIndex++];
-                _audio.PlayPreview(n.Midi, n.Velocity, def, n.Duration + 0.4);
+                _audio.PlayPreview(n.Midi, n.Velocity, def, n.Duration, _owner, gateDuration: true);
                 ScheduledNotes++;
 
                 double error = Math.Abs(t - n.Time);      // 早/晚都算误差
@@ -143,10 +153,10 @@ public partial class SongPlayer : Node
             Judge.Tick(t, Core.ModSettings.Assist, _autoPlayBuffer);
             if (_autoPlayBuffer.Count > 0)
             {
-                var def = InstrumentLibrary.Get(Core.ModSettings.InstrumentId);
+                var def = InstrumentLibrary.Get(_instrumentId);
                 foreach (var n in _autoPlayBuffer)
                 {
-                    _audio.PlayPreview(n.KeyMidi, n.Velocity * 0.8f, def, n.Duration + 0.4);
+                    _audio.PlayPreview(n.KeyMidi, n.Velocity * 0.8f, def, n.Duration, _owner, gateDuration: true);
                 }
             }
         }
@@ -154,10 +164,12 @@ public partial class SongPlayer : Node
         if (t > _song.Duration + TailSeconds)
         {
             Judge?.Finish(t);
+            LastJudge = Judge;
             FinishedCount++;
             GD.Print($"{SpireInstrumentMod.LogTag} song finished: {_song.Name} scheduled={ScheduledNotes} " +
                      $"err={AverageJitterMs:F1}ms worst={WorstJitterMs:F1}ms {(Judge != null ? Judge.Describe() : "")}");
             Stop();
+            Completed?.Invoke();
         }
     }
 

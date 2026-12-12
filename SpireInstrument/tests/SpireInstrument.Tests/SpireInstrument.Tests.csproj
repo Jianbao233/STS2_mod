@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <!--
   离线自检工程：不引用 Godot、不引用游戏程序集，
   直接把 mod 里"纯逻辑"的源文件编进来跑断言。
@@ -17,9 +17,13 @@
 
   <ItemGroup>
     <Compile Include="..\..\src\Audio\PcmRenderer.cs" />
+    <Compile Include="..\..\src\Audio\DuckingEnvelope.cs" />
     <Compile Include="..\..\src\Audio\InstrumentLibrary.cs" />
     <Compile Include="..\..\src\Core\ScaleMath.cs" />
-    <Compile Include="..\..\src\Core\SpireInstrumentSettings.cs" /><Compile Include="..\..\src\Core\Strings.cs" /><Compile Include="..\..\src\Core\PanelLayout.cs" /><Compile Include="..\..\src\Core\PanelText.cs" />
+    <Compile Include="..\..\src\Core\SpireInstrumentSettings.cs" /><Compile Include="..\..\src\Core\Strings.cs" /><Compile Include="..\..\src\Core\PanelLayout.cs" /><Compile Include="..\..\src\Core\PanelText.cs" /><Compile Include="..\..\src\Core\LyreLayout.cs" /><Compile Include="..\..\src\Core\PerformanceCode.cs" />
+    <Compile Include="..\..\src\Core\QuickStartFlow.cs" />
+    <Compile Include="..\..\src\Core\PerformanceRecorder.cs" />
+    <Compile Include="..\..\src\Core\AudiencePolicy.cs" />
     <Compile Include="..\..\src\Songs\SongModel.cs" />
     <Compile Include="..\..\src\Songs\SongLibrary.cs" />
     <Compile Include="..\..\src\Songs\MidiFileParser.cs" />

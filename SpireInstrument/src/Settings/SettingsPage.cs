@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using Godot;
 using SpireInstrument.Audio;
@@ -32,9 +32,9 @@ public static class SettingsPage
             RitsuLibFramework.RegisterModSettings(SpireInstrumentMod.ModId, page =>
             {
                 page.AddSection(SectionId, section => section
-                    .AddToggle("scale_snap", Text("音阶吸附（五声音阶：怎么按都不难听）"),
-                        Bind(s => s.ScaleSnap, (s, v) => s.ScaleSnap = v),
-                        Text("关闭后是完整 12 音，按错会难听"))
+                    .AddChoice("layout", Text("演奏琴盘布局"),
+                        Bind(s => s.Layout, (s, v) => s.Layout = v),
+                        LayoutOptions())
                     .AddIntSlider("ui_scale", Text("面板与字号缩放（%）"),
                         Bind(s => s.UiScalePercent, (s, v) => s.UiScalePercent = v),
                         100, 200, 10, v => v + "%",
@@ -57,6 +57,13 @@ public static class SettingsPage
                         Bind(s => s.Accompany, (s, v) => s.Accompany = v))
                     .AddToggle("assist", Text("跟弹辅助补音（漏按自动补）"),
                         Bind(s => s.Assist, (s, v) => s.Assist = v))
+                    .AddToggle("auto_duck", Text("演奏时压低游戏声音"),
+                        Bind(s => s.AutoDuckGameAudio, (s, v) => s.AutoDuckGameAudio = v))
+                    .AddIntSlider("duck_percent", Text("压低强度（%）"),
+                        Bind(s => s.GameDuckPercent,
+                            (s, v) => s.GameDuckPercent = Math.Clamp(v, 0, SpireInstrumentSettings.MaxGameDuckPercent)),
+                        0, SpireInstrumentSettings.MaxGameDuckPercent, 5, v => v + "%",
+                        Text("演奏时把其他游戏声音压低的百分比；关闭上面的开关后仍可调整"))
                     .AddIntSlider("audience_volume", Text("队友演奏音量"),
                         Bind(s => s.AudienceVolumePercent, (s, v) => s.AudienceVolumePercent = v),
                         0, 100, 10, v => v + "%",
@@ -112,5 +119,11 @@ public static class SettingsPage
         new ModSettingsChoiceOption<string>("Mini", Text("迷你（等队友时随手弹）")),
         new ModSettingsChoiceOption<string>("Standard", Text("标准")),
         new ModSettingsChoiceOption<string>("Large", Text("大")),
+    };
+
+    private static IEnumerable<ModSettingsChoiceOption<string>> LayoutOptions() => new[]
+    {
+        new ModSettingsChoiceOption<string>("Sky15", Text("光遇风格（3×5，15 键）")),
+        new ModSettingsChoiceOption<string>("Genshin21", Text("原神风格（3×7，21 键）")),
     };
 }
