@@ -30,11 +30,12 @@ internal static class PlayerOpsService
         {
             lock (SaveManagerHelper.WriteLock)
             {
-                string fingerprint = SaveManagerHelper.Fingerprint(path);
+                SavePaths.RelativeRunPath(path);
+                byte[] snapshot = File.ReadAllBytes(path);
+                string fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(snapshot));
                 if (revision != null && fingerprint != revision)
                     throw new IOException(Loc.Get("error.save_changed", "Save changed on disk. Refresh and select it again."));
-                var data = GameSaveCodec.Upgrade(SaveManagerHelper.ParseSaveFile(path)
-                    ?? throw new InvalidDataException(Loc.Get("error.load_save_failed", "Failed to read save.")));
+                var data = GameSaveCodec.Upgrade(SaveManagerHelper.DecodeBytes(snapshot));
                 GameSaveCodec.Validate(data);
                 var players = Players(data);
                 edit(data, players);
@@ -54,6 +55,7 @@ internal static class PlayerOpsService
             var player = (Dictionary<string, object>)players[index];
             ulong old = Id(player["net_id"]);
             ModPlayerData.Reassign(data, old, id, copy: false);
+            RoomRewards.ChangeOwner(data, old, id);
             player["net_id"] = GameSaveCodec.IdValue(id);
             foreach (var node in History(data))
                 foreach (var stat in Stats(node))
@@ -70,6 +72,7 @@ internal static class PlayerOpsService
             ProtectHost(index, players);
             ulong id = Id(((Dictionary<string, object>)players[index])["net_id"]);
             ModPlayerData.Remove(data, id);
+            RoomRewards.ChangeOwner(data, id, null);
             players.RemoveAt(index);
             foreach (var node in History(data))
                 Stats(node).RemoveAll(p => p is Dictionary<string, object> d &&

@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using MegaCrit.Sts2.Core.Entities.Ascension;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Random;
@@ -54,9 +55,27 @@ internal static class GameSaveCodec
         {
             if (player.NetId == 0 || !ids.Add(player.NetId))
                 throw new InvalidDataException(Loc.Get("error.player_ids", "Player IDs must be unique positive integers."));
+            // RunState accepts deprecated placeholders for missing content. Check active
+            // inventory after migration, without rejecting historical or reward-pool IDs.
+            Require<CharacterModel>(player.CharacterId);
+            foreach (var card in player.Deck)
+            {
+                Require<CardModel>(card.Id);
+                if (card.Enchantment != null) Require<EnchantmentModel>(card.Enchantment.Id);
+            }
+            foreach (var relic in player.Relics) Require<RelicModel>(relic.Id);
+            foreach (var potion in player.Potions) Require<PotionModel>(potion.Id);
         }
+        foreach (var modifier in run.Modifiers) Require<ModifierModel>(modifier.Id);
+        RoomRewards.Validate(data, ids);
         _ = RunState.FromSerializable(run);
         return run;
+    }
+
+    private static void Require<T>(ModelId? id) where T : AbstractModel
+    {
+        if (id == null || ModelDb.GetByIdOrNull<T>(id) == null)
+            throw new InvalidDataException(Loc.Fmt("error.missing_model", id?.ToString() ?? typeof(T).Name));
     }
 
     internal static ulong ParsePlayerId(string? value)
@@ -74,9 +93,8 @@ internal static class GameSaveCodec
         var character = ModelDb.GetById<CharacterModel>(ModelId.Deserialize(characterId));
         if (!Characters().Any(c => c.Id == character.Id))
             throw new InvalidDataException("This character is not registered as playable.");
-        var host = JsonSerializer.Deserialize<SerializableRun>(JsonSerializer.Serialize(run), JsonSerializationUtility.Options)!
-            .Players[0];
-        var player = Player.CreateForNewRun(character, UnlockState.FromSerializable(host.UnlockState), id);
+        var snapshot = JsonSerializer.Deserialize<SerializableRun>(JsonSerializer.Serialize(run), JsonSerializationUtility.Options)!;
+        var player = Player.CreateForNewRun(character, UnlockState.FromSerializable(snapshot.Players[0].UnlockState), id);
         string seed = run.TryGetValue("rng", out var rng) && rng is Dictionary<string, object> rd &&
                       rd.TryGetValue("seed", out var seedValue) ? seedValue?.ToString() ?? "" : "";
         // Formal uses uint seeds; beta widened the constructor to ulong. DefaultBinder widens
@@ -87,7 +105,26 @@ internal static class GameSaveCodec
         player.PopulateRelicGrabBagIfNecessary(rngSet.Rewards);
         var saved = player.ToSerializable();
         saved.Rng = rngSet.ToSerializable();
+        if (snapshot.Ascension > 0)
+        {
+            // Loading a save skips the new-run effects. Attach the new player to an isolated
+            // run so the game can create owned cards, and only write that player's changes.
+            snapshot.Players.Add(saved);
+            var state = RunState.FromSerializable(snapshot);
+            var fresh = state.Players[^1];
+            AscensionsFor(state).ApplyEffectsTo(fresh);
+            saved = fresh.ToSerializable();
+        }
         return ToDictionary(saved);
+    }
+
+    private static AscensionManager AscensionsFor(RunState state)
+    {
+        // Newer builds select effects by mode and clamp legacy Blitz levels on load.
+        var byMode = typeof(AscensionManager).GetConstructor([typeof(GameMode), typeof(int)]);
+        return byMode != null
+            ? (AscensionManager)byMode.Invoke([state.GameMode, state.AscensionLevel])
+            : (AscensionManager)Activator.CreateInstance(typeof(AscensionManager), state.AscensionLevel)!;
     }
 
     // Frameworks register playable characters here; subclasses can also be hidden transformations.
