@@ -1,60 +1,28 @@
 param(
-    [string]$Configuration = "Debug"
+    [ValidateSet('Debug','Release')][string]$Configuration = 'Release',
+    [switch]$NoDeploy,
+    [string]$GameModsDir = "F:\Steam\steamapps\common\Slay the Spire 2\mods"
 )
-
-$ErrorActionPreference = "Stop"
-$ProjectRoot = $PSScriptRoot
-$ModId = "UpgradeBugRestore"
-$GameModsDir = "K:\SteamLibrary\steamapps\common\Slay the Spire 2\mods\$ModId"
-$GameModsDirAlt = "C:\Users\Administrator\AppData\Roaming\SlayTheSpire2\mods\$ModId"
-
-Write-Host "=== $ModId Mod Build ===" -ForegroundColor Cyan
-Write-Host "Project: $ProjectRoot"
-
-Write-Host "[1/3] dotnet build..." -ForegroundColor Yellow
-dotnet build -c $Configuration --nologo -v q
-if ($LASTEXITCODE -ne 0) { throw "dotnet build failed" }
-
-Write-Host "[2/3] Copy to mods directory..." -ForegroundColor Yellow
-if (Test-Path $GameModsDir) {
-    $TargetDir = $GameModsDir
+$ErrorActionPreference = 'Stop'
+$modId = 'UpgradeBugRestore'
+$manifest = Join-Path $PSScriptRoot 'mod_manifest.json'
+$version = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json).version
+dotnet build (Join-Path $PSScriptRoot "$modId.csproj") -c $Configuration --nologo -v minimal
+if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+$dll = Join-Path $PSScriptRoot ".godot\mono\temp\bin\$Configuration\$modId.dll"
+if ([Reflection.AssemblyName]::GetAssemblyName($dll).Version.ToString(3) -ne $version) {
+    throw 'The manifest version differs from the compiled assembly.'
 }
-elseif (Test-Path $GameModsDirAlt) {
-    $TargetDir = $GameModsDirAlt
+$stage = Join-Path $PSScriptRoot 'torelease'
+$targets = @($stage)
+if (!$NoDeploy) {
+    $primary = Join-Path $GameModsDir $modId
+    $alternate = Join-Path $env:APPDATA "SlayTheSpire2\mods\$modId"
+    $targets += if ((Test-Path -LiteralPath $primary) -or
+        ((Test-Path -LiteralPath $GameModsDir) -and !(Test-Path -LiteralPath $alternate))) { $primary } else { $alternate }
 }
-elseif (Test-Path "K:\SteamLibrary\steamapps\common\Slay the Spire 2\mods") {
-    $TargetDir = $GameModsDir
-    New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
+foreach ($dir in $targets) {
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    Copy-Item -LiteralPath $dll,$manifest -Destination $dir -Force
+    Write-Host "$modId $version -> $dir"
 }
-else {
-    $TargetDir = $GameModsDirAlt
-    New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null
-}
-
-Write-Host "  Target: $TargetDir"
-$DllPath = Join-Path $ProjectRoot ".godot\mono\temp\bin\$Configuration\$ModId.dll"
-if (Test-Path $DllPath) {
-    Copy-Item -Path $DllPath -Destination (Join-Path $TargetDir "$ModId.dll") -Force
-    Write-Host "  Copied $ModId.dll OK" -ForegroundColor Green
-}
-else {
-    Write-Host "  Warning: $DllPath not found" -ForegroundColor Yellow
-}
-
-if (Test-Path (Join-Path $ProjectRoot "mod_manifest.json")) {
-    Copy-Item -Path (Join-Path $ProjectRoot "mod_manifest.json") -Destination (Join-Path $TargetDir "mod_manifest.json") -Force
-    Write-Host "  Copied mod_manifest.json OK" -ForegroundColor Green
-}
-
-$ToReleaseDir = Join-Path $ProjectRoot "torelease"
-New-Item -ItemType Directory -Force -Path $ToReleaseDir | Out-Null
-if (Test-Path $DllPath) {
-    Copy-Item -Path $DllPath -Destination (Join-Path $ToReleaseDir "$ModId.dll") -Force
-}
-if (Test-Path (Join-Path $ProjectRoot "mod_manifest.json")) {
-    Copy-Item -Path (Join-Path $ProjectRoot "mod_manifest.json") -Destination (Join-Path $ToReleaseDir "mod_manifest.json") -Force
-}
-
-Write-Host "[3/3] Done. Target: $TargetDir" -ForegroundColor Green
-Write-Host "         Also snapshot -> $ToReleaseDir"
-Write-Host "Build complete. Please test in game." -ForegroundColor Yellow
