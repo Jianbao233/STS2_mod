@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using Godot;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Serialization;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Runs;
 using SpireInstrument.Songs;
 
@@ -20,15 +22,10 @@ public sealed class InstrumentNet
     private bool _registered;
     private ushort _seq;
     private bool _wasConnected;
+    private PerformerStateMessage? _currentState;
+    private readonly HashSet<ulong> _announcedTo = new();
 
-    /// <summary>
-    /// 网络服务覆盖（默认 null = 正常路径：<see cref="RunManager.Instance"/> 的 NetService）。
-    ///
-    /// 双进程验收驱动（<see cref="MpTestDriver"/>）用它注入**真实游戏进程里的那个服务实例**：
-    /// 无头测试时没有真实对局，RunManager.Instance.NetService 在大厅阶段仍是 null，
-    /// 只有把游戏自己建好的房间服务插进来，才能验证这几类消息真的能跨进程到达。
-    /// 正常运行（含单人、联机对局）不会被设置，行为与改动前完全一致 ✓
-    /// </summary>
+    /// <summary>仅用于隔离的网络服务测试。正常路径跟随选人房间和对局。</summary>
     public INetGameService? ServiceOverride { get; set; }
 
     /// <summary>消息处理器是否已注册到当前服务（验收证据用）。</summary>
@@ -64,18 +61,25 @@ public sealed class InstrumentNet
     /// <summary>每帧调用：跟踪网络服务实例并维护处理器注册。</summary>
     public void Update()
     {
-        // 验收驱动可强制指定服务（大厅阶段 RunManager 还是 null）；默认仍是 RunManager 路径。
         INetGameService? current = ServiceOverride;
         if (current == null)
         {
-            try { current = RunManager.Instance?.NetService; }
-            catch { /* 对局未开始 / 实例未就绪 */ }
+            // 选人时服务由大厅持有，开始游戏后同一个实例会交给 RunManager。
+            var run = RunManager.Instance;
+            if (run?.IsInProgress == true)
+                current = run.NetService;
+            else if (NGame.Instance?.RootSceneContainer != null &&
+                     NGame.Instance.MainMenu?.SubmenuStack?.Peek() is NCharacterSelectScreen screen)
+                current = screen.Lobby?.NetService;
+            if (current?.Type is not (NetGameType.Host or NetGameType.Client)) current = null;
         }
 
         if (ReferenceEquals(current, _service))
         {
             if (_wasConnected != IsConnected)
             {
+                _announcedTo.Clear();
+                _currentState = null;
                 _wasConnected = IsConnected;
                 ConnectionChanged?.Invoke();
             }
@@ -83,6 +87,8 @@ public sealed class InstrumentNet
         }
 
         Unregister();
+        _announcedTo.Clear();
+        _currentState = null;
         _service = current;
         Register();
         _wasConnected = IsConnected;
@@ -140,6 +146,13 @@ public sealed class InstrumentNet
     {
         try { PerformerStateReceived?.Invoke(message, senderId); }
         catch (Exception e) { GD.PushWarning($"{SpireInstrumentMod.LogTag} performer-state handler failed: {e.Message}"); }
+        // 新来的乐手错过了旧成员进房时的广播。首次互报一次，后续换音色不再触发回送。
+        if (_currentState is { } state && _service is { IsConnected: true } service &&
+            senderId != service.NetId && _announcedTo.Count < 16 && _announcedTo.Add(senderId))
+        {
+            try { service.SendMessage(state); }
+            catch (Exception e) { LastError = e.Message; }
+        }
     }
 
     private void HandleReaction(ReactionMessage message, ulong senderId)
@@ -164,6 +177,7 @@ public sealed class InstrumentNet
             PlayMode  = (byte)Math.Clamp(playMode, 0, 3),
             Snap      = snap,
         };
+        _currentState = msg;
         try { _service.SendMessage(msg); }
         catch (Exception e) { LastError = e.Message; }
     }

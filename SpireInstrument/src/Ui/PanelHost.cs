@@ -20,6 +20,8 @@ public partial class PanelHost : CanvasLayer
     private InstrumentAudio? _audio;
     private Songs.SongPlayer? _player;
     private Net.InstrumentNet? _net;
+    internal Net.InstrumentNet? Network => _net;
+    internal InstrumentPanel? Panel => _panel;
     public Songs.PerformanceSession? Session { get; private set; }
 
     /// <summary>供无头自检使用。</summary>

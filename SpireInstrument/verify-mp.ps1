@@ -13,8 +13,7 @@
              → 真实 NCharacterSelectScreen.InitializeMultiplayerAsHost + StartRunLobby
       join : --fastmp join --clientId=1000 → NJoinFriendScreen.FastMpJoin
              → new ENetClientConnectionInitializer(1000, "127.0.0.1", 33771) → JoinFlow → 真实大厅握手
-      驱动（MpTestDriver）只做三件事：Harmony 捕获游戏建好的 INetGameService（失败则退回扫场景树找
-      带 NetService 的节点）、经 InstrumentNet.ServiceOverride 挂到那个真实服务、按真实消息类型收发并断言。
+      驱动捕获游戏建好的 INetGameService 观测握手，实际收发和听众播放使用面板的正常路径，不注入服务。
 
     direct——**服务层覆盖（不是游戏房间）**
       驱动自己 new NetHostGameService/NetClientGameService + ENetHost/ENetClient（与 NetLoopbackProbe
@@ -26,6 +25,7 @@
 
 .EXAMPLE
   .\verify-mp.ps1                     # 真实游戏房间
+  .\verify-mp.ps1 -Campfire           # 房间中互发两首不同的营火编曲，逐音符核验
   .\verify-mp.ps1 -Mode direct        # 服务层覆盖
   .\verify-mp.ps1 -DryRun             # 只打印将要执行的命令行
 #>
@@ -44,7 +44,8 @@ param(
     [int]$ExitWaitSec = 60,       # 等每个进程自己退出
     [switch]$SkipDeploy,
     [switch]$ShowLog,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$Campfire
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +56,7 @@ $script:ExitCode = 0
 $results = @{}
 $script:StagedRitsuDir = $null
 $script:ExpectedVersion = $null
+$chart = if ($Campfire) { 'campfire' } else { 'standard' }
 
 # ----------------------------------------------------------------------------- 输出小工具
 function Step([string]$text) { Write-Host ''; Write-Host "== $text" -ForegroundColor Cyan }
@@ -146,7 +148,7 @@ function Show-Tail([string]$role, [int]$lines = 30) {
 $exe = Join-Path $GameDir 'SlayTheSpire2.exe'
 $modDll = Join-Path $GameDir 'mods\SpireInstrument\SpireInstrument.dll'
 
-Step "前置检查（Mode=$Mode）"
+Step "前置检查（Mode=$Mode, chart=$chart）"
 
 if (-not (Test-Path -LiteralPath $exe)) { Die "找不到游戏可执行文件：$exe" }
 Ok "game exe: $exe"
@@ -179,9 +181,12 @@ if (-not $DryRun -and -not (Test-Path -LiteralPath $modDll)) {
 if (-not $DryRun) { Ok "mod 已部署: $modDll" }
 
 if (-not $DryRun -and -not $SkipDeploy) {
-    $srcDriver = Join-Path $PSScriptRoot 'src\Net\MpTestDriver.cs'
-    if ((Test-Path -LiteralPath $srcDriver) -and ((Get-Item -LiteralPath $modDll).LastWriteTime -lt (Get-Item -LiteralPath $srcDriver).LastWriteTime)) {
-        Warn "部署的 SpireInstrument.dll 比 src\Net\MpTestDriver.cs 还旧，可能不含最新验收驱动；建议先跑 .\build.ps1"
+    foreach ($file in 'SpireInstrument.dll','mod_manifest.json') {
+        $installed = Join-Path $GameDir "mods\SpireInstrument\$file"
+        $stagedFile = Join-Path $PSScriptRoot "torelease\$file"
+        if ((Test-Path -LiteralPath $stagedFile) -and (Get-FileHash -LiteralPath $installed).Hash -ne (Get-FileHash -LiteralPath $stagedFile).Hash) {
+            Die "$file 与本地 staging 不一致。请准备好 -GameDir，或用 -SkipDeploy 测试现有安装。"
+        }
     }
 }
 
@@ -200,6 +205,7 @@ $common = @(
     '--mp-recv-timeout=30',
     '--mp-ready-grace=20'      # 给游戏大厅自己设 readyForBroadcasting 的机会，超时驱动才补设并按证据标注
 )
+if ($Campfire) { $common += '--mp-campfire' }
 
 if ($Mode -eq 'game') {
     # 房间由游戏自己建：--fastmp host_standard（host）/ --fastmp join --clientId=1000（join）
@@ -252,16 +258,6 @@ function Start-Game([string]$role, [string[]]$argList) {
     $saveDir = Join-Path $appData "SlayTheSpire2\default\$profileId"
     New-Item -ItemType Directory -Path $saveDir -Force | Out-Null
     $settingsPath = Join-Path $saveDir 'settings.save'
-    if (-not (Test-Path -LiteralPath $settingsPath)) {
-        $sourceSettings = Join-Path $env:APPDATA 'SlayTheSpire2\default\1\settings.save'
-        if (Test-Path -LiteralPath $sourceSettings) {
-            Copy-Item -LiteralPath $sourceSettings -Destination $settingsPath
-        }
-        else {
-            Set-Content -LiteralPath $settingsPath -Value '{"schema_version":8,"mod_settings":null}' -Encoding utf8NoBOM
-        }
-    }
-    $settings = Get-Content -LiteralPath $settingsPath -Raw | ConvertFrom-Json
     $disabled = @()
     if (-not $IncludeOtherMods) {
         $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -276,8 +272,12 @@ function Start-Game([string]$role, [string[]]$argList) {
             catch { continue }
         }
     }
-    $settings.mod_settings = [pscustomobject]@{ mods_enabled = $true; mod_list = $disabled }
-    $settings.seen_ea_disclaimer = $true
+    # 单独关闭游戏 FMOD 的输出，不改用户音量。两端使用固定配置，以免游戏设置影响回归。
+    $settings = @{
+        schema_version = 8; language = 'zhs'; seen_ea_disclaimer = $true; skip_intro_logo = $true
+        fullscreen = $false; volume_master = 0; volume_bgm = 0; volume_ambience = 0; volume_sfx = 0
+        mod_settings = @{ mods_enabled = $true; mod_list = $disabled }
+    }
     $settings | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $settingsPath -Encoding utf8NoBOM
     if (-not $IncludeOtherMods) { Info "$role 测试资料：仅启用 SpireInstrument 与 RitsuLib；其余本地模组禁用 $($disabled.Count) 个" }
     $quoted = $argList | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }
@@ -414,6 +414,11 @@ try {
 
         Check (([int]$j.recvSongs) -ge 1) "$role 收到 SongSyncMessage" "recvSongs=$($j.recvSongs)"
         Check ($j.songFieldsOk -eq $true) "$role SongSync 内容与对方一致（$($j.expectedSong)）" "songFieldsOk=$($j.songFieldsOk) lastSong=$($j.lastSong)"
+        Check ($j.chart -eq $chart -and $j.verifiedNotes -gt 0 -and $j.verifiedNotes -eq $j.expectedNotes) `
+            "$role $chart 逐音符核对音高、起始、时值和力度（$($j.verifiedNotes)/$($j.expectedNotes)）" "chart=$($j.chart)"
+        if ($Mode -eq 'game') {
+            Check ($j.panelPlaybackObserved -eq $true) "$role 选人大厅正常面板已接入并播放对端曲谱" "panelPlaybackObserved=$($j.panelPlaybackObserved)"
+        }
 
         # 业务隔离：不是序列化计数，而是驱动在真实收到对端消息后对本地/监听侧做的断言。
         # 四个字段必须显式为 true；缺失、null、false 一律 FAIL，绝不跳过。
@@ -487,6 +492,8 @@ try {
         Check ([string]$hj2.pid -ne [string]$jj2.pid) "两个进程确实是独立进程" "host pid=$($hj2.pid) join pid=$($jj2.pid)"
         Check ($hj2.msgTypeIds -eq $jj2.msgTypeIds) "两端消息类型 ID 表一致" "host=$($hj2.msgTypeIds) join=$($jj2.msgTypeIds)"
         Check ($hj2.driver -eq $jj2.driver) "两端驱动版本一致" "host=$($hj2.driver) join=$($jj2.driver)"
+        Check ($hj2.outgoingSong -eq $jj2.expectedSong -and $hj2.outgoingNotes -eq $jj2.verifiedNotes) "主机曲谱与客机验收记录一致"
+        Check ($jj2.outgoingSong -eq $hj2.expectedSong -and $jj2.outgoingNotes -eq $hj2.verifiedNotes) "客机曲谱与主机验收记录一致"
 
         # reaction 双向性：host 发的 kind 必须正是 join 期望的，反之亦然；两端 kind 还得不同，
         # 否则"收到对方的 reaction"会退化成"收到任意一个 reaction"。
@@ -552,6 +559,9 @@ Info "证据      : 进程日志 $runDir\*.out.log / *.err.log"
 
 $summary = [pscustomobject]@{
     mode        = $Mode
+    chart       = $chart
+    hostNotes   = $results['host'].verifiedNotes
+    joinNotes   = $results['join'].verifiedNotes
     layer       = $layer
     outDir      = $OutDir
     hostJson    = $hostJson
@@ -566,10 +576,10 @@ try { $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
 
 if ($passed) {
     Write-Host ''
-    Write-Host "RESULT=PASS  ($Mode)" -ForegroundColor Green
+    Write-Host "RESULT=PASS  ($Mode, chart=$chart)" -ForegroundColor Green
     exit 0
 }
 
 Write-Host ''
-Write-Host "RESULT=FAIL  ($Mode)  断言失败 $($script:Failed)/$($script:Checks)" -ForegroundColor Red
+Write-Host "RESULT=FAIL  ($Mode, chart=$chart)  断言失败 $($script:Failed)/$($script:Checks)" -ForegroundColor Red
 exit 1

@@ -47,8 +47,7 @@ namespace SpireInstrument.Net;
 ///     ENetClientConnectionInitializer(1000, "127.0.0.1", 33771) → JoinFlow → 真实大厅握手）。
 ///     驱动只做三件事：**捕获**游戏已经建好的 INetGameService（Harmony 补丁 NetHostGameService /
 ///     NetClientGameService 的构造函数；失败时退回"扫场景树找带 NetService 的节点"），
-///     经 <see cref="InstrumentNet.ServiceOverride"/> 把 mod 的收发层挂到那个**真实服务**上，
-///     然后按真实消息类型收发并断言。房间、大厅、握手全是游戏的，因此这一层是真实房间验收。
+///     只观测服务就绪，收发由面板实际的 Network 与 Audience 完成，不注入服务。
 ///   * <c>--mp-driver=direct</c> ——**服务层覆盖**（降级备用）。驱动自己
 ///     <c>new NetHostGameService/NetClientGameService + StartENetHost/ENetClient.ConnectToHost</c>
 ///     （与 NetLoopbackProbe 同一条真实网络栈：真实 ENet、真实序列化、真实消息总线），
@@ -59,8 +58,9 @@ namespace SpireInstrument.Net;
 ///   host 发 midi 60 / inst 7 / oct 3 / tr -5 / mode 1 / snap true / 曲名 "mp-host-song" / reaction Clap
 ///   join 发 midi 67 / inst 12 / oct 5 / tr 4 / mode 2 / snap false / 曲名 "mp-join-song" / reaction Cheer
 ///   每端要求：对方 NoteMessage(on) + NoteMessage(off)（= 按键释放）、PerformerStateMessage（字段全等）、
-///   SongSyncMessage（曲名 + 3 个音高全等）、ReactionMessage（kind 等于对方那个，Clap↔Cheer 方向可判）
+///   SongSyncMessage（曲名、起拍和逐音符字段）、ReactionMessage（kind 等于对方那个，Clap↔Cheer 方向可判）
 ///   都实际到达，且自己四类消息都真的发出去了。
+///   指定 --mp-campfire 时，用双方不同的四音动机生成两份真实编曲，替代三音测试短曲。
 ///
 /// 输出：<c>&lt;out&gt;\host.json</c> / <c>&lt;out&gt;\join.json</c>（运行中也每 0.5s 覆盖一次，方便
 /// verify-mp.ps1 轮询握手进度）；结束打印 `[MPTEST] RESULT=PASS|FAIL ...`；
@@ -72,7 +72,7 @@ public partial class MpTestDriver : Node
     public const string FlagArg = "mp-driver";
 
     /// <summary>证据格式版本（脚本可据此判断兼容性）。</summary>
-    public const string DriverVersion = "mp-test-driver/2";
+    public const string DriverVersion = "mp-test-driver/3";
 
     private const string DefaultOutDir = @"D:\A-Developing\tmp\spireinstrument-mp";
     private const ushort DefaultPort = 33771;      // 与 NMultiplayerHostSubmenu / NJoinFriendScreen 的 fastmp 端口一致
@@ -92,6 +92,12 @@ public partial class MpTestDriver : Node
     // ---- 配置（全部从游戏自己的 CommandLineHelper 读，与 --fastmp/--clientId 同一机制）----
     private string _mode = "game";
     private string _role = "host";
+    private bool _campfire;
+    private Song _outgoingSong = new();
+    private Song _expectedSong = new();
+    private int _verifiedNotes;
+    private bool _panelPlaybackObserved;
+    private string ChartKind => _campfire ? "campfire" : "standard";
     private string _outDir = DefaultOutDir;
     private ushort _port = DefaultPort;
     private ulong _clientId = DefaultClientId;
@@ -133,8 +139,7 @@ public partial class MpTestDriver : Node
     private bool _peerReady, _peerReadyByGame, _peerReadyForced;
 
     // ---- 业务隔离探针：真实网络 SongSync → AudienceSession → 独立 SongPlayer ----
-    // 不使用 PanelHost 的 PerformanceSession/Audience，避免和 GUI 抢真实服务上的处理器；
-    // 只借用 PanelHost.Audio 这个共享音频引擎，并用 probe-local 这个独立 voice owner。
+    // game 使用面板本身的听众，direct 单独创建。长 Learn 探针独占 probe-local 声部。
     private const string ProbeLocalOwner = "probe-local";
     private AudienceSession? _probeAudience;
     private SongPlayer? _probeLocal;
@@ -144,10 +149,6 @@ public partial class MpTestDriver : Node
     private double _probeWaitAt = -1;
     private double _probeStartedAt = -1;
     private ulong _peerSenderId;
-    private PerformerStateMessage? _lastStateMessage;
-    private ulong _lastStateSender;
-    private SongSyncMessage? _lastSongMessage;
-    private ulong _lastSongSender;
     private int _preAudienceStartedSongs;
     private int _preAudienceStoppedSongs;
     private int _audienceStartedSongs;
@@ -235,14 +236,12 @@ public partial class MpTestDriver : Node
         try
         {
             ReadConfig();
-            _net = new InstrumentNet();
-            _net.NoteReceived += OnNoteReceived;
-            _net.SongReceived += OnSongReceived;
-            _net.PerformerStateReceived += OnPerformerStateReceived;
-            _net.ReactionReceived += OnReactionReceived;
+            _outgoingSong = BuildTestSong(IsHost);
+            _expectedSong = BuildTestSong(!IsHost);
 
             GD.Print($"{SpireInstrumentMod.LogTag} [MPTEST] driver start {DriverVersion} " +
                      $"role={_role} mode={_mode} port={_port} clientId={_clientId} " +
+                     $"chart={ChartKind} notes={_outgoingSong.Notes.Count} " +
                      $"pid={System.Environment.ProcessId} out={_outDir}");
 
             if (_errors.Count > 0)
@@ -274,6 +273,7 @@ public partial class MpTestDriver : Node
 
         string role = (CommandLineHelper.GetValue("mp-role") ?? "").Trim().ToLowerInvariant();
         _role = role.Length == 0 ? InferRoleFromFastMp() : role;
+        _campfire = CommandLineHelper.HasArg("mp-campfire");
 
         _outDir = CommandLineHelper.GetValue("mp-out") ?? DefaultOutDir;
         _port = ParseUShort(CommandLineHelper.GetValue("mp-port"), DefaultPort);
@@ -319,8 +319,8 @@ public partial class MpTestDriver : Node
         try
         {
             var harmony = new Harmony("com.jianbao233.spireinstrument.mptest");
-            var hostCtor = AccessTools.Constructor(typeof(NetHostGameService), new[] { typeof(PeerVersionInfo) });
-            var clientCtor = AccessTools.Constructor(typeof(NetClientGameService), new[] { typeof(PeerVersionInfo) });
+            var hostCtor = TestNetService.Constructor<NetHostGameService>();
+            var clientCtor = TestNetService.Constructor<NetClientGameService>();
             var hostPostfix = AccessTools.Method(typeof(MpTestHarmony), nameof(MpTestHarmony.AfterHostCtor));
             var clientPostfix = AccessTools.Method(typeof(MpTestHarmony), nameof(MpTestHarmony.AfterClientCtor));
 
@@ -359,7 +359,7 @@ public partial class MpTestDriver : Node
     {
         if (IsHost)
         {
-            var host = new NetHostGameService(PeerVersionInfo.LocalDefault());
+            var host = TestNetService.Create<NetHostGameService>();
             _ownHost = host;
             _ownService = host;
             var err = host.StartENetHost(_port, 4);
@@ -368,7 +368,7 @@ public partial class MpTestDriver : Node
             return;
         }
 
-        var client = new NetClientGameService(PeerVersionInfo.LocalDefault());
+        var client = TestNetService.Create<NetClientGameService>();
         _ownClient = client;
         _ownService = client;
         var enet = new ENetClient(client);
@@ -518,16 +518,14 @@ public partial class MpTestDriver : Node
 
         if (_service != null)
         {
-            // 探针必须在 _net.Update() 之前就订阅好：join 侧首帧可能一次性收到 host
-            // 已经重发过的 PerformerState/SongSync，晚一帧创建 AudienceSession 就会漏掉真实曲目。
+            // 先订阅再交换消息。game 的网络发现、注册、更新均由面板负责。
             if (!_probeStarted) EnsureProbe();
 
-            if (_mode == "direct") _service.Update();   // 自建服务由驱动自己推进；真实房间的推进归游戏
-
-            if (_net != null)
+            if (_mode == "direct" && _net != null)
             {
                 _net.ServiceOverride = _service;
                 _net.Update();
+                _service.Update();
             }
 
             if (IsHost) UpdateHostPeer();
@@ -551,7 +549,7 @@ public partial class MpTestDriver : Node
                 if (since >= 0.00 && !_sentState) { _sentState = true; _net?.SendPerformerState(RoleInst, RoleOctave, RoleTranspose, RolePlayMode, RoleSnap); }
                 if (since >= 0.25 && !_sentOn) { _sentOn = true; _net?.SendNote(true, RoleMidi, 0.85f); }
                 if (since >= 0.50 && !_sentOff) { _sentOff = true; _net?.SendNote(false, RoleMidi, 0.85f); }
-                if (since >= 0.75 && !_sentSong) { _sentSong = true; _net?.SendSong(BuildTestSong(), LeadSeconds); }
+                if (since >= 0.75 && !_sentSong) { _sentSong = true; _net?.SendSong(_outgoingSong, LeadSeconds); }
                 // reaction 放在最后：它是最轻的一类消息，等前三类都已发出后再验，失败时归因更清楚
                 if (since >= 0.90 && !_sentReaction) { _sentReaction = true; _net?.SendReaction((byte)RoleReaction); }
                 if (since >= 1.10)
@@ -651,6 +649,12 @@ public partial class MpTestDriver : Node
             return false;
         }
 
+        if (_mode == "game" && _net is not { ServiceOverride: null, HandlersRegistered: true, IsConnected: true })
+        {
+            if (_elapsed > _connectTimeout) Fail("panel network not connected to game lobby");
+            return false;
+        }
+
         if (!IsHost)
         {
             if (!_service.IsConnected)
@@ -676,7 +680,13 @@ public partial class MpTestDriver : Node
             if (!_peerReady) return false;
         }
 
-        // host 侧不再要求 _service.IsConnected：能列出 peer 且 ready 已经比这个标志更强
+        // 原生大厅允许转发时，JoinFlow 可能尚未把客机交给选人界面。
+        // 收到客机面板自己的初始公告后才模拟玩家按键，避免向未装好处理器的客机发曲。
+        if (_mode == "game" && _recvStates == 0)
+        {
+            if (_elapsed > _connectTimeout) Fail("no initial announcement from the client panel");
+            return false;
+        }
         return true;
     }
 
@@ -731,7 +741,7 @@ public partial class MpTestDriver : Node
     // =====================================================================================
     //
     // 传输层只证明“消息到了”。这里再证明“到了之后各走各的业务路径”：
-    //   * 驱动新建自己的 AudienceSession（挂在本节点、复用驱动 _net），真实 SongSync 由它接收并启动对端曲目；
+    //   * game 必须由 PanelHost 的真实 AudienceSession 接收并启动对端曲目；
     //   * 驱动新建自己的 SongPlayer（owner=probe-local），先开始一首本地长 Learn 曲作为基线；
     //   * 对端 stop 到达后，只应停 AudienceSession 的对端播放器，本地 Learn 必须仍在播放；
     //   * 全局静音 / 按人静音 / 战斗静音必须统一经过 AudiencePolicy，实测对端 peer 的 Gain。
@@ -741,30 +751,38 @@ public partial class MpTestDriver : Node
         if (_probeStarted) return true;
         if (_probeWaitAt < 0) _probeWaitAt = _elapsed;
 
-        var audio = PanelHost.Instance?.Audio;
-        if (audio == null || !GodotObject.IsInstanceValid(audio) || !audio.IsInsideTree())
+        var panel = PanelHost.Instance;
+        var audio = panel?.Audio;
+        if (audio == null || !GodotObject.IsInstanceValid(audio) || !audio.IsInsideTree()
+            || (_mode == "game" && (panel?.Network == null || panel.Session == null)))
         {
             if (_elapsed - _probeWaitAt > 10)
-                Fail("business probe: PanelHost audio unavailable within 10s");
+                Fail("business probe: PanelHost unavailable within 10s");
             return false;
         }
 
         try
         {
             string localInstrumentId = InstrumentLibrary.GetAt(RoleInst).Id;
-            _probeAudience = new AudienceSession(audio, _net!)
+            if (_mode == "game")
             {
-                Name = "MpTestProbeAudience",
-                CombatOverride = false,
-            };
-            AddChild(_probeAudience);
-
-            // 若探针创建前已经收到过真实 state/song（例如音频晚一帧进树），先回放给探针，
-            // 避免 join 首帧收包早于探针创建导致“真实曲目没被 AudienceSession 启动”的假失败。
-            if (_lastStateMessage.HasValue)
-                _probeAudience.ReceiveState(_lastStateMessage.Value, _lastStateSender);
-            if (_lastSongMessage.HasValue)
-                _probeAudience.ReceiveSong(_lastSongMessage.Value, _lastSongSender);
+                _net = panel!.Network!;
+                _probeAudience = panel.Session!.Audience;
+            }
+            else
+            {
+                _net = new InstrumentNet();
+                _probeAudience = new AudienceSession(audio, _net)
+                {
+                    Name = "MpTestProbeAudience",
+                    CombatOverride = false,
+                };
+                AddChild(_probeAudience);
+            }
+            _net.NoteReceived += OnNoteReceived;
+            _net.SongReceived += OnSongReceived;
+            _net.PerformerStateReceived += OnPerformerStateReceived;
+            _net.ReactionReceived += OnReactionReceived;
 
             _probeLocal = new SongPlayer(audio, ProbeLocalOwner) { Name = "MpTestProbeLocalSong" };
             AddChild(_probeLocal);
@@ -776,13 +794,13 @@ public partial class MpTestDriver : Node
 
             _probeStarted = true;
             _probeStartedAt = _elapsed;
-            _preAudienceStartedSongs = 0;   // 回放的 StartedSongs 也要算进业务基线之后的增量
+            _preAudienceStartedSongs = _probeAudience.StartedSongs;
             _preAudienceStoppedSongs = _probeAudience.StoppedSongs;
 
             GD.Print($"{SpireInstrumentMod.LogTag} [MPTEST] business probe ready: " +
                      $"localOwner={ProbeLocalOwner} localSong='{_probeLocalSongName}' " +
                      $"localInst={localInstrumentId} localMode={_probeLocal.Mode} " +
-                     $"audience='{_probeAudience.Name}' (independent)");
+                     $"audience='{_probeAudience.Name}' panel={_mode == "game"}");
             return true;
         }
         catch (Exception e)
@@ -865,6 +883,11 @@ public partial class MpTestDriver : Node
             }
             _remoteSongObserved = true;
             _remoteInstrumentCorrect = true;
+            if (_mode == "game" && _net is { ServiceOverride: null, HandlersRegistered: true, IsConnected: true }
+                && ReferenceEquals(_net, PanelHost.Instance?.Network)
+                && ReferenceEquals(_probeAudience, PanelHost.Instance?.Session?.Audience)
+                && _songFieldsOk && _remoteScheduledSeen)
+                _panelPlaybackObserved = true;
         }
     }
 
@@ -1007,6 +1030,7 @@ public partial class MpTestDriver : Node
 
     private bool BusinessSatisfied()
         => _remoteSongObserved
+           && (_mode != "game" || _panelPlaybackObserved)
            && _remoteScheduledSeen
            && _remoteInstrumentCorrect
            && _listenerPolicyApplied
@@ -1019,6 +1043,7 @@ public partial class MpTestDriver : Node
     {
         var sb = new StringBuilder();
         if (!_remoteSongObserved) sb.Append($"remoteSongUnobserved({_remoteDetail});");
+        if (_mode == "game" && !_panelPlaybackObserved) sb.Append("panelPlaybackNotObserved;");
         if (!_remoteInstrumentCorrect) sb.Append($"remoteInstrumentMismatch({_remoteDetail});");
         if (!_listenerPolicyApplied) sb.Append($"listenerPolicy({_policyDetail});");
         if (!_localSessionPreserved) sb.Append($"localLearnNotPreserved({LocalLearnDetail()});");
@@ -1038,7 +1063,7 @@ public partial class MpTestDriver : Node
         _net.SendPerformerState(RoleInst, RoleOctave, RoleTranspose, RolePlayMode, RoleSnap);
         _net.SendNote(true, RoleMidi, 0.85f);
         _net.SendNote(false, RoleMidi, 0.85f);
-        _net.SendSong(BuildTestSong(), LeadSeconds);
+        _net.SendSong(_outgoingSong, LeadSeconds);
         _net.SendReaction((byte)RoleReaction);
     }
 
@@ -1060,8 +1085,6 @@ public partial class MpTestDriver : Node
     {
         _recvStates++;
         _peerSenderId = senderId;
-        _lastStateMessage = message;
-        _lastStateSender = senderId;
         _lastState = $"inst={message.InstIndex} oct={message.Octave} tr={message.Transpose} mode={message.PlayMode} snap={message.Snap} from={senderId}";
 
         if (message.InstIndex == (byte)PeerInst
@@ -1088,32 +1111,33 @@ public partial class MpTestDriver : Node
             _remoteStopWireOk = string.IsNullOrEmpty(message.Name)
                                 && Math.Abs(message.LeadSeconds) < 0.01f;
             _lastStop = $"notes=0 lead={message.LeadSeconds} name='{message.Name}' from={senderId}";
-            _lastSong = _lastStop;
             GD.Print($"{SpireInstrumentMod.LogTag} [MPTEST] song stop received: {_lastStop} " +
                      $"wireOk={_remoteStopWireOk} audienceStopped={_probeAudience?.StoppedSongs}");
             return;
         }
 
         _lastSong = $"{message} from={senderId}";
-        _lastSongMessage = message;
-        _lastSongSender = senderId;
-
-        var want = PeerSongMidis;
-        bool ok = message.Name == PeerSongName
-                  && message.Notes != null
-                  && message.Notes.Count == want.Length
-                  && Math.Abs(message.LeadSeconds - LeadSeconds) < 0.01f;
-
-        if (ok && message.Notes is { } receivedNotes)
+        var want = _expectedSong.Notes;
+        _verifiedNotes = 0;
+        if (message.Name == PeerSongName && message.Notes.Count == want.Count
+            && Math.Abs(message.LeadSeconds - LeadSeconds) < 0.0005f)
         {
-            for (int i = 0; i < want.Length; i++)
+            // SI3 时值精度为毫秒。传输用 float 秒，小于半毫秒的误差视作同一刻。
+            for (int i = 0; i < want.Count; i++)
             {
-                if (receivedNotes[i].Midi != want[i]) { ok = false; break; }
+                var wire = message.Notes[i];
+                var note = want[i];
+                if (wire.Midi != note.Midi || wire.Velocity != Math.Round(note.Velocity * 127f)
+                    || !(Math.Abs(wire.Time - note.Time) < 0.0005)
+                    || !(Math.Abs(wire.Duration - note.Duration) < 0.0005))
+                    break;
+                _verifiedNotes++;
             }
         }
-
-        if (ok) _songFieldsOk = true;
-        GD.Print($"{SpireInstrumentMod.LogTag} [MPTEST] song received: {_lastSong} fieldsOk={ok}");
+        _songFieldsOk = _verifiedNotes > 0 && _verifiedNotes == want.Count;
+        if (!_songFieldsOk) _errors.Add($"chart={ChartKind} expected='{PeerSongName}' matched={_verifiedNotes}/{want.Count} {_lastSong}");
+        GD.Print($"{SpireInstrumentMod.LogTag} [MPTEST] song received: {_lastSong} chart={ChartKind} " +
+                 $"verified={_verifiedNotes}/{want.Count} fieldsOk={_songFieldsOk}");
     }
 
     /// <summary>
@@ -1205,6 +1229,7 @@ public partial class MpTestDriver : Node
         _phase = Phase.Finished;
 
         GD.Print($"{SpireInstrumentMod.LogTag} [MPTEST] RESULT={_result} role={_role} mode={_mode} reason='{_reason}' " +
+                 $"chart={ChartKind} verifiedNotes={_verifiedNotes} panelPlayback={_panelPlaybackObserved} " +
                  $"recvNotes={_recvNotes}(on={_recvNoteOn} off={_recvNoteOff}) recvStates={_recvStates} recvSongs={_recvSongs} " +
                  $"recvReactions={_recvReactions} " +
                  $"localPreserved={_localSessionPreserved} remoteInstOk={_remoteInstrumentCorrect} " +
@@ -1232,6 +1257,13 @@ public partial class MpTestDriver : Node
 
     public override void _ExitTree()
     {
+        if (_net != null)
+        {
+            _net.NoteReceived -= OnNoteReceived;
+            _net.SongReceived -= OnSongReceived;
+            _net.PerformerStateReceived -= OnPerformerStateReceived;
+            _net.ReactionReceived -= OnReactionReceived;
+        }
         DisconnectQuietly();
         if (ReferenceEquals(_s_instance, this)) _s_instance = null;
     }
@@ -1264,6 +1296,12 @@ public partial class MpTestDriver : Node
             Put("reason", _reason);
             Put("role", _role);
             Put("mode", _mode);
+            Put("chart", ChartKind);
+            Put("outgoingSong", _outgoingSong.Name);
+            Put("outgoingNotes", _outgoingSong.Notes.Count);
+            Put("expectedNotes", _expectedSong.Notes.Count);
+            Put("verifiedNotes", _verifiedNotes);
+            Put("panelPlaybackObserved", _panelPlaybackObserved);
             Put("pid", System.Environment.ProcessId);
             Put("outDir", _outDir);
             Put("port", (int)_port);
@@ -1415,20 +1453,22 @@ public partial class MpTestDriver : Node
     private bool RoleSnap => IsHost;
     private bool PeerSnap => !IsHost;
 
-    private string RoleSongName => IsHost ? "mp-host-song" : "mp-join-song";
-    private string PeerSongName => IsHost ? "mp-join-song" : "mp-host-song";
-    private int[] RoleSongMidis => IsHost ? new[] { 60, 64, 67 } : new[] { 62, 65, 69 };
-    private int[] PeerSongMidis => IsHost ? new[] { 62, 65, 69 } : new[] { 60, 64, 67 };
+    private string PeerSongName => _expectedSong.Name;
 
     // reaction：host 鼓掌、join 喝彩（两端必须不同，否则"收到对方的 kind"退化成"收到任意 kind"）
     private int RoleReaction => IsHost ? ReactionMessage.Clap : ReactionMessage.Cheer;
     private int PeerReaction => IsHost ? ReactionMessage.Cheer : ReactionMessage.Clap;
 
-    private Song BuildTestSong()
+    private Song BuildTestSong(bool host)
     {
-        var song = new Song { Name = RoleSongName, Imported = true };
+        if (_campfire)
+            return host
+                ? CampfireEcho.Compose(new[] { 60, 64, 67, 72 }, EchoStyle.Embers)
+                : CampfireEcho.Compose(new[] { 69, 72, 76, 74 }, EchoStyle.Sparks);
+
+        var song = new Song { Name = host ? "mp-host-song" : "mp-join-song", Imported = true };
         double t = 0;
-        foreach (int midi in RoleSongMidis)
+        foreach (int midi in host ? new[] { 60, 64, 67 } : new[] { 62, 65, 69 })
         {
             song.Notes.Add(new SongNote { Time = t, Midi = midi, Duration = 0.45, Velocity = 0.8f });
             t += 0.5;

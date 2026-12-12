@@ -10,6 +10,25 @@ using MegaCrit.Sts2.Core.Platform;
 
 namespace SpireInstrument.Net;
 
+/// <summary>仅供自检构造网络服务。旧版是无参构造，新版由游戏提供本地版本信息。</summary>
+internal static class TestNetService
+{
+    private static readonly Type? VersionType = typeof(NetHostGameService).Assembly
+        .GetType("MegaCrit.Sts2.Core.Multiplayer.PeerVersionInfo");
+
+    public static System.Reflection.ConstructorInfo Constructor<T>()
+        => typeof(T).GetConstructor(VersionType == null ? Type.EmptyTypes : new[] { VersionType })
+           ?? throw new MissingMethodException(typeof(T).Name, ".ctor");
+
+    public static T Create<T>()
+    {
+        if (VersionType == null) return (T)Constructor<T>().Invoke(null);
+        var version = VersionType.GetMethod("LocalDefault", Type.EmptyTypes)?.Invoke(null, null)
+            ?? throw new MissingMethodException(VersionType.Name, "LocalDefault");
+        return (T)Constructor<T>().Invoke(new[] { version });
+    }
+}
+
 /// <summary>
 /// 本地双人测试：**同一进程内起 1 台主机 + 2 个客户端**，把真实两玩家路径整条跑一遍。
 ///
@@ -59,9 +78,7 @@ public partial class NetLoopbackProbe : Node
     {
         try
         {
-            var version = PeerVersionInfo.LocalDefault();
-
-            _host = new NetHostGameService(version);
+            _host = TestNetService.Create<NetHostGameService>();
             var hostError = _host.StartENetHost(Port, 3);
             if (hostError != null)
             {
@@ -96,7 +113,7 @@ public partial class NetLoopbackProbe : Node
     private NetClientGameService MakeClient(ulong netId, out ENetClient enet, Action<NoteMessage> onNote,
         Action<PerformerStateMessage>? onState = null)
     {
-        var service = new NetClientGameService(PeerVersionInfo.LocalDefault());
+        var service = TestNetService.Create<NetClientGameService>();
         enet = new ENetClient(service);
         service.Initialize(enet, PlatformType.None);
         service.RegisterMessageHandler<NoteMessage>((msg, sender) => onNote(msg));
