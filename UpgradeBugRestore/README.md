@@ -1,35 +1,28 @@
-# UpgradeBugRestore · 升级 Bug 恢复
+# 升级 Bug 恢复 · Upgrade Bug Restore
 
-恢复官方已修复的火堆升级 UI Bug：允许在休息点铁匠（Smith）升级卡牌选择面板里**一次选择多张卡牌升级**。
+版本 1.1.1，适配《杀戮尖塔 2》0.115.0，最低游戏版本为 0.107.1。纯 DLL，使用游戏提供的 Harmony，作者 @Bilibili我叫煎包。
 
-原版在弹出升级预览面板时禁用了卡牌网格的焦点路由，本 mod 把这条限制还原，玩家可以连续点选多张牌并一次性升级。
+在休息点选择打铁，先选一张卡打开升级预览，再将焦点移到下一张卡并选中。确认时，原版铁匠会升级整组选中的卡。取消预览会清空选择。网格焦点恢复也适用于变化、移除、附魔等共用卡牌网格的界面，每个界面的结算规则由游戏决定。
 
-## 信息
+键鼠模式下，若游戏缺少选牌键并且 Enter 空闲，本模组会在按键事件处理期间临时使用 Enter 选牌。其他操作已占用 Enter 或已有选牌绑定时保留原设置。纯键盘模式与手柄沿用原生设置。
 
-| 项 | 值 |
-|---|---|
-| manifest id | `UpgradeBugRestore` |
-| 版本 | 1.0.0 |
-| Workshop ID | 3750854057 |
-| 依赖 | 无（纯 DLL mod） |
-| 作者 | @Bilibili我叫煎包 |
+## 兼容处理
 
-## 构建
+- 由游戏的 ModManager 统一安装一次 Harmony 补丁。移除第二帧重复注册。
+- NCardGrid.OnHolderPressed 发出信号后，仅将仍存活且被禁用的网格恢复为可获得焦点。
+- 0.110 以前没有 ProcessHotkeyInput 时只加载网格补丁。新输入系统中，按键处理结束或抛出异常都会撤掉临时绑定。
 
-```powershell
-.\build.ps1
-```
+## 构建与验证
 
-产物走 `torelease/`（staging）→ `_workshop_workspaces/UpgradeBugRestore/`（上传）。
+安装 .NET 9 SDK 和 Godot 4.5.1 的 .NET 支持。在本目录使用 PowerShell 7.4 或以上版本。
 
-## 技术说明
+~~~powershell
+./build.ps1 -NoDeploy
+./tests/verify.ps1 -GameDir $gameDir -SdkRoot $sdkRoot
+~~~
 
-两个 Harmony Patch（`src/Patches/`）：
+第一条命令生成 torelease/UpgradeBugRestore.dll 和 torelease/mod_manifest.json。省略 -NoDeploy 时也会按本机路径部署，可用 -GameModsDir 指定游戏的 mods 目录。仅使用创意工坊订阅的玩家无需再安装一份本地包。
 
-- `DeckUpgradeFocusPatch.cs`：还原升级预览打开时卡牌网格的焦点路由，使多选可用。
-- `ModManagerInitPatch.cs`：mod 初始化挂载。
+第二条命令的 GameDir 是含 SlayTheSpire2.exe 的游戏根目录。可选的 SdkRoot 指向按版本存放 sts2.dll 的目录，每份 SDK 用新进程运行一次真实 PatchAll。游戏验证会在临时目录复制约 3 GB 的游戏文件，使用独立存档、禁用 Steam、无头运行，成功时仅保留日志与测试存档。测试观察器单独编译，不进入发行包。
 
-## 注意
-
-- `mod_manifest.json` 中 `affects_gameplay: false`（纯 UI/交互修复，不改对局数值）。
-- 本 mod 与官方行为相反，是**有意的还原**，仅当玩家希望恢复旧行为时使用。
+2026-12-13 验证通过 9 份 SDK 的补丁挂载，覆盖 0.107.1、0.108、0.109.0、0.110.1、0.111.0 的两种构建、0.113.0、0.114.0、0.115.0。0.115.0 Build 27301894 隔离单机通过 23 项检查，包括原生铁匠选牌、取消后重选两张并确认、检查牌组实际只升级这两张，以及已有键位、占用冲突和异常清理。测试分别检查按键映射和选牌动作，未覆盖实体手柄、桌面按键穿透、其他选择界面逐一实测或远程联机。
