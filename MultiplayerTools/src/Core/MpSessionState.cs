@@ -20,6 +20,7 @@ namespace MultiplayerTools
 
         /// <summary>Path to the currently loaded save file, or null.</summary>
         internal static string? CurrentSavePath { get; private set; }
+        internal static string? CurrentFingerprint { get; private set; }
 
         /// <summary>In-memory save data dict (mirrors v2 App.save_data). Never null.</summary>
         internal static Dictionary<string, object> SaveData { get; private set; } = new();
@@ -61,11 +62,12 @@ namespace MultiplayerTools
         {
             try
             {
-                var data = Core.SaveManagerHelper.ParseSaveFile(path);
-                if (data == null) return false;
+                byte[] snapshot = File.ReadAllBytes(path);
+                var data = Core.SaveManagerHelper.DecodeBytes(snapshot);
 
                 SaveData = data ?? new Dictionary<string, object>();
                 CurrentSavePath = path;
+                CurrentFingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(snapshot));
 
                 // Derive Steam ID + profile key from path
                 DeriveProfileKeys(path);
@@ -112,6 +114,7 @@ namespace MultiplayerTools
         internal static void ClearSave()
         {
             CurrentSavePath = null;
+            CurrentFingerprint = null;
             SaveData = new Dictionary<string, object>();
             CurrentSteamId = "";
             CurrentProfileKey = "";
@@ -123,7 +126,7 @@ namespace MultiplayerTools
         {
             if (string.IsNullOrEmpty(CurrentSavePath)) return false;
             // No automatic sidecar backup on every flush (avoid spam); PlayerOpsService uses backup on structured ops
-            return Core.SaveManagerHelper.WriteSaveFile(CurrentSavePath, SaveData, makeBackup: false);
+            return Core.SaveManagerHelper.WriteSaveFile(CurrentSavePath, SaveData, expectedFingerprint: CurrentFingerprint);
         }
 
         // ── Helpers ─────────────────────────────────────────────────────────────

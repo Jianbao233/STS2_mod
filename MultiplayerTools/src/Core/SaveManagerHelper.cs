@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Globalization;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Linq;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -23,6 +24,7 @@ namespace MultiplayerTools.Core
     internal static class SaveManagerHelper
     {
         /// <summary>Written next to copied saves so backups without Steam ID in the folder name still group correctly.</summary>
+        internal static readonly object WriteLock = new();
         internal const string BackupMetaFileName = "mp_backup_meta.json";
         private static readonly string[] AccountPlatformDirs = { "steam", "default", "editor" };
 
@@ -31,6 +33,7 @@ namespace MultiplayerTools.Core
             try
             {
                 var appData = System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData);
+                if (string.IsNullOrEmpty(appData)) return "";
                 return Path.Combine(appData, "SlayTheSpire2");
             }
             catch
@@ -48,7 +51,7 @@ namespace MultiplayerTools.Core
             string godotDir = OS.GetUserDataDir().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string roaming = GetRoamingSts2Dir().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-            if (PlatformInfo.IsMobile && !string.IsNullOrEmpty(godotDir))
+            if (!OperatingSystem.IsWindows() && !string.IsNullOrEmpty(godotDir))
                 return godotDir;
 
             if (!string.IsNullOrEmpty(roaming))
@@ -77,7 +80,10 @@ namespace MultiplayerTools.Core
             // Optional override (same as Python v2 save_io.py SLAY_THE_SPIRE2_APPDATA)
             string? envOverride = TryGetEnvSaveRoot();
             if (envOverride != null)
+            {
                 yield return envOverride;
+                yield break;
+            }
 
             string godotDir = OS.GetUserDataDir().TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string roaming = GetRoamingSts2Dir();
@@ -226,7 +232,7 @@ namespace MultiplayerTools.Core
                                 profile.Ascension = GetInt(data, "ascension", 0);
                                 profile.PlayersSummary = BuildPlayersSummary(GetList(data, "players"));
                                 long stUnix = GetLong(data, "save_time", 0);
-                                profile.SaveTime = stUnix > 0 ? DateTimeOffset.FromUnixTimeSeconds(stUnix).LocalDateTime : null;
+                                profile.SaveTime = stUnix > 0 && stUnix <= 253402300799 ? DateTimeOffset.FromUnixTimeSeconds(stUnix).LocalDateTime : null;
                                 profile.IsActive = GetInt(data, "run_time", 0) > 0;
                                 break;
                             }
@@ -265,7 +271,7 @@ namespace MultiplayerTools.Core
             if (string.IsNullOrEmpty(p.SavePath)) return false;
             if (!File.Exists(p.SavePath)) return false;
             if (!p.SavePath.EndsWith("current_run_mp.save", StringComparison.OrdinalIgnoreCase)) return false;
-            return p.PlayerCount >= 2;
+            return p.PlayerCount >= 1;
         }
 
         private static List<SaveInfo> GetSavesInProfile(string savesDir)
@@ -422,14 +428,24 @@ namespace MultiplayerTools.Core
                     json = System.Text.Encoding.UTF8.GetString(raw);
                 }
 
-                var doc = JsonDocument.Parse(json);
-                return JsonElementToDict(doc.RootElement);
+                return DecodeJson(json);
             }
             catch (Exception ex)
             {
                 GD.PrintErr($"[MultiplayerTools] ParseSaveFile({path}) failed: " + ex.Message);
                 return null;
             }
+        }
+
+        internal static Dictionary<string, object> DecodeBytes(byte[] bytes)
+        {
+            if (bytes.Length > 1 && bytes[0] == 0x1f && bytes[1] == 0x8b)
+            {
+                using var gzip = new GZipStream(new MemoryStream(bytes), CompressionMode.Decompress);
+                using var reader = new StreamReader(gzip);
+                return DecodeJson(reader.ReadToEnd());
+            }
+            return DecodeJson(System.Text.Encoding.UTF8.GetString(bytes));
         }
 
         /// <summary>
@@ -440,47 +456,61 @@ namespace MultiplayerTools.Core
         /// has been linked to <c>JsonParseError</c> / corrupt-save dialogs.
         /// </para>
         /// </summary>
-        internal static bool WriteSaveFile(string path, Dictionary<string, object> data, bool makeBackup = false)
+        internal static Dictionary<string, object> DecodeJson(string json)
+        {
+            using var doc = JsonDocument.Parse(json.TrimStart('\uFEFF'));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Save root must be an object.");
+            return JsonElementToDict(doc.RootElement);
+        }
+
+        internal static string Fingerprint(string path) =>
+            File.Exists(path) ? Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) : "";
+
+        internal static bool WriteSaveFile(string path, Dictionary<string, object> data, bool makeBackup = true,
+            string? expectedFingerprint = null)
         {
             try
             {
-                if (makeBackup && File.Exists(path))
-                {
-                    var dir = Path.GetDirectoryName(path) ?? ".";
-                    var name = Path.GetFileName(path);
-                    var backupPath = Path.Combine(dir, name + ".backup." + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
-                    File.Copy(path, backupPath, true);
-                }
-
-                var opts = new JsonSerializerOptions
-                {
-                    WriteIndented = true,
-                    Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-                    DefaultIgnoreCondition = JsonIgnoreCondition.Never,
-                };
-                string json = JsonSerializer.Serialize(data, opts).Replace("\n", "\r\n");
-
-                using (JsonDocument.Parse(json)) { }
-
-                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(json);
-
-                // Write via temp + replace (matches Python v2; avoids half-written files if the game reads mid-write).
-                string tmpPath = path + ".mpwrite.tmp";
-                File.WriteAllBytes(tmpPath, bytes);
-                File.Move(tmpPath, path, overwrite: true);
+                lock (WriteLock)
+                    CommitSave(path, GameSaveCodec.Upgrade(data), expectedFingerprint ?? Fingerprint(path), makeBackup: true);
                 return true;
             }
             catch (Exception ex)
             {
-                GD.PrintErr($"[MultiplayerTools] WriteSaveFile({path}) failed: " + ex.Message);
-                try
-                {
-                    string tmpPath = path + ".mpwrite.tmp";
-                    if (File.Exists(tmpPath)) File.Delete(tmpPath);
-                }
-                catch { /* ignore */ }
+                GD.PrintErr("[MultiplayerTools] Save rejected: " + ex.Message);
                 return false;
             }
+        }
+
+        internal static void CommitSave(string path, Dictionary<string, object> data, string expectedFingerprint, bool makeBackup)
+        {
+            SavePaths.RelativeRunPath(path);
+            GameSaveCodec.Validate(data);
+            string json = JsonSerializer.Serialize(data, new JsonSerializerOptions
+            {
+                WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            });
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".mpwrite.tmp";
+            try
+            {
+                using (var file = new FileStream(temp, FileMode.CreateNew, System.IO.FileAccess.Write, FileShare.None,
+                    4096, FileOptions.WriteThrough))
+                {
+                    file.Write(System.Text.Encoding.UTF8.GetBytes(json));
+                    file.Flush(true);
+                }
+                if (Fingerprint(path) != expectedFingerprint)
+                    throw new IOException(Loc.Get("error.save_changed", "Save changed on disk. Refresh and select it again."));
+                if (File.Exists(path))
+                {
+                    string? backup = makeBackup ? path + ".backup." + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_fff")
+                        + "_" + Guid.NewGuid().ToString("N")[..8] : null;
+                    File.Replace(temp, path, backup);
+                }
+                else File.Move(temp, path);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
         }
 
         /// <summary>
@@ -491,41 +521,12 @@ namespace MultiplayerTools.Core
         {
             try
             {
-                var savesDir = Path.GetDirectoryName(FindCurrentSave(steamId, profileName));
-                if (savesDir == null || !Directory.Exists(savesDir)) return null;
-
-                // Folder name: steamId + encoded profile + compact time so BackupPage can group by Steam ID.
-                // Use '+' instead of '/' in profile (e.g. modded/profile2 → modded+profile2); no '_' inside timestamp.
-                string tsCompact = DateTime.Now.ToString("yyyyMMddHHmmss");
-                string safeProfile = profileName.Replace('\\', '+').Replace('/', '+');
-                if (string.IsNullOrEmpty(steamId)) steamId = "unknown";
-                var backupDir = Path.Combine(GetBackupRoot(), $"{steamId}_{safeProfile}_{tsCompact}");
-                Directory.CreateDirectory(backupDir);
-
-                foreach (var f in Directory.GetFiles(savesDir))
-                {
-                    File.Copy(f, Path.Combine(backupDir, Path.GetFileName(f)), true);
-                }
-
-                try
-                {
-                    string profileJsonKey = profileName.Replace('\\', '/');
-                    string metaJson = JsonSerializer.Serialize(
-                        new Dictionary<string, string>
-                        {
-                            ["steam_id"] = steamId,
-                            ["profile_key"] = profileJsonKey,
-                        },
-                        new JsonSerializerOptions { WriteIndented = true });
-                    File.WriteAllText(Path.Combine(backupDir, BackupMetaFileName), metaJson.Replace("\n", "\r\n"));
-                }
-                catch { /* meta is optional */ }
-
-                return backupDir;
+                var path = FindCurrentSave(steamId, profileName);
+                return path == null ? null : SaveBackupService.Create(path);
             }
             catch (Exception ex)
             {
-                GD.PrintErr("[MultiplayerTools] BackupCurrent failed: " + ex.Message);
+                GD.PrintErr("[MultiplayerTools] Backup failed: " + ex.Message);
                 return null;
             }
         }
@@ -612,14 +613,14 @@ namespace MultiplayerTools.Core
                 // Prefer exact integer parsing from raw text so Steam IDs / large ints are not rounded via double.
                 case JsonValueKind.Number:
                     if (el.TryGetInt64(out var i64)) return i64;
-                    if (el.TryGetUInt64(out var u64) && u64 <= long.MaxValue) return (long)u64;
+                    if (el.TryGetUInt64(out var u64)) return u64;
                     {
                         var raw = el.GetRawText();
                         if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var lp))
                             return lp;
-                        if (double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var dbl))
-                            return dbl;
-                        return 0L;
+                        if (decimal.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out var dec))
+                            return dec;
+                        return el.Clone();
                     }
                 case JsonValueKind.True: return true;
                 case JsonValueKind.False: return false;

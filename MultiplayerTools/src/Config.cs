@@ -1,129 +1,80 @@
-using System;
-using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Godot;
+using MultiplayerTools.Core;
 
-namespace MultiplayerTools
+namespace MultiplayerTools;
+
+internal static class Config
 {
-    /// <summary>
-    /// Global configuration. Loaded from config.json next to the DLL.
-    /// Hotkey format: "F1" or "Ctrl+F1" etc.
-    /// </summary>
-    internal static class Config
+    public static string ToggleHotkey { get; internal set; } = "F1";
+    public static string ModUiLanguage { get; internal set; } = "game";
+    public static int UiFontStep { get; internal set; }
+    public static bool DebugMode { get; private set; }
+    internal static string StoragePath => Path.Combine(SaveManagerHelper.GetPrimarySaveRoot(), "mods_settings", "MultiplayerTools.json");
+
+    private static string LegacyPath => Path.GetDirectoryName(typeof(Config).Assembly.Location) is { Length: > 0 } directory
+        ? Path.Combine(directory, "config.json") : "";
+
+    public static void Load()
     {
-        public static string ToggleHotkey { get; internal set; } = "F1";
-        /// <summary>UI language override: game | eng | zho</summary>
-        public static string ModUiLanguage { get; internal set; } = "game";
-        /// <summary>Font size step: 0 = default (smallest), 1-6 = progressively larger.</summary>
-        public static int UiFontStep { get; internal set; } = 0;
-        public static bool DebugMode { get; private set; } = false;
-
-        private static readonly string ConfigPath;
-
-        static Config()
+        try
         {
-            string? dir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-            string? exeDir = Path.GetDirectoryName(OS.GetExecutablePath());
-            string fromDll = dir != null ? Path.Combine(dir, "config.json") : "";
-            string fromExe = exeDir != null ? Path.Combine(exeDir, "mods", "MultiplayerTools", "config.json") : "";
-            ConfigPath = File.Exists(fromDll) ? fromDll : (File.Exists(fromExe) ? fromExe : fromDll);
+            var data = Read();
+            string hotkey = data["toggle_hotkey"]?.ToString() ?? "F1";
+            ToggleHotkey = TryParseHotkey(hotkey, out _, out _, out _, out _) ? hotkey : "F1";
+            string lang = data["mod_ui_language"]?.ToString() ?? data["language"]?.ToString() ?? "game";
+            ModUiLanguage = lang is "eng" or "zho" ? lang : "game";
+            UiFontStep = int.TryParse(data["ui_font_step"]?.ToString(), out int step) ? Math.Clamp(step, 0, 6) : 0;
+            DebugMode = bool.TryParse(data["debug"]?.ToString(), out bool debug) && debug;
         }
-
-        public static void Load()
-        {
-            try
-            {
-                if (File.Exists(ConfigPath))
-                {
-                    var json = File.ReadAllText(ConfigPath);
-                    using var doc = JsonDocument.Parse(json);
-                    var root = doc.RootElement;
-
-                    if (root.TryGetProperty("toggle_hotkey", out var hk))
-                        ToggleHotkey = hk.GetString() ?? "F1";
-
-                    if (root.TryGetProperty("mod_ui_language", out var mul))
-                        ModUiLanguage = mul.GetString() ?? "game";
-                    else if (root.TryGetProperty("language", out var lang))
-                    {
-                        var l = lang.GetString() ?? "game";
-                        ModUiLanguage = l.Equals("zho", StringComparison.OrdinalIgnoreCase) ? "zho"
-                            : l.Equals("eng", StringComparison.OrdinalIgnoreCase) ? "eng" : "game";
-                    }
-
-                    if (root.TryGetProperty("ui_font_step", out var fs))
-                        UiFontStep = Math.Clamp(fs.GetInt32(), 0, 6);
-
-                    if (root.TryGetProperty("debug", out var dbg))
-                    {
-                        // Handle both JSON boolean (true/false) and string ("True"/"False"/"true"/"false")
-                        try { DebugMode = dbg.GetBoolean(); }
-                        catch
-                        {
-                            var s = dbg.GetString();
-                            DebugMode = string.Equals(s, "true", StringComparison.OrdinalIgnoreCase);
-                        }
-                    }
-                }
-                else
-                {
-                    SaveDefault();
-                }
-            }
-            catch (Exception ex)
-            {
-                GD.PrintErr("[MultiplayerTools] Config.Load failed: " + ex.Message);
-            }
-            GD.Print($"[MultiplayerTools] Config loaded. Hotkey={ToggleHotkey}, mod_ui_language={ModUiLanguage}, ui_font_step={UiFontStep}");
-        }
-
-        /// <summary>Persist a field into config.json without disturbing other fields.</summary>
-        internal static void SaveField(string key, object value)
-        {
-            try
-            {
-                var dict = new Dictionary<string, object>();
-                if (File.Exists(ConfigPath))
-                {
-                    var json = File.ReadAllText(ConfigPath);
-                    using var doc = System.Text.Json.JsonDocument.Parse(json);
-                    foreach (var prop in doc.RootElement.EnumerateObject())
-                        dict[prop.Name] = prop.Value.ToString() ?? "";
-                }
-                dict[key] = value;
-                var opts = new JsonSerializerOptions { WriteIndented = true };
-                File.WriteAllText(ConfigPath, JsonSerializer.Serialize(dict, opts));
-            }
-            catch (Exception ex)
-            {
-                GD.PrintErr($"[MultiplayerTools] Config.SaveField({key}) failed: " + ex.Message);
-            }
-        }
-
-        private static void SaveDefault()
-        {
-            try
-            {
-                var dir = Path.GetDirectoryName(ConfigPath);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                    Directory.CreateDirectory(dir);
-
-                var obj = new
-                {
-                    toggle_hotkey = "F1",
-                    mod_ui_language = "game",
-                    ui_font_step = 0,
-                    debug = false,
-                    _readme = "mod_ui_language: game (follow game) | eng | zho"
-                };
-                var json = JsonSerializer.Serialize(obj, new JsonSerializerOptions { WriteIndented = true });
-                File.WriteAllText(ConfigPath, json);
-                GD.Print("[MultiplayerTools] Created default config.json at: " + ConfigPath);
-            }
-            catch (Exception ex)
-            {
-                GD.PrintErr("[MultiplayerTools] SaveDefault failed: " + ex.Message);
-            }
-        }
+        catch (Exception ex) { GD.PrintErr("[MultiplayerTools] Config: " + ex.Message); }
     }
+
+    private static JsonObject Read()
+    {
+        string path = File.Exists(StoragePath) ? StoragePath : LegacyPath;
+        return File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject
+            ?? throw new InvalidDataException("Invalid config object.") : new JsonObject();
+    }
+
+    internal static bool SaveField(string key, object value)
+    {
+        string temp = StoragePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            var data = Read();
+            // Repair stringified fields from v0.2.x while preserving unknown settings.
+            if (int.TryParse(data["ui_font_step"]?.ToString(), out int step)) data["ui_font_step"] = Math.Clamp(step, 0, 6);
+            if (bool.TryParse(data["debug"]?.ToString(), out bool debug)) data["debug"] = debug;
+            data[key] = JsonSerializer.SerializeToNode(value);
+            Directory.CreateDirectory(Path.GetDirectoryName(StoragePath)!);
+            File.WriteAllText(temp, data.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            if (File.Exists(StoragePath)) File.Replace(temp, StoragePath, null);
+            else File.Move(temp, StoragePath);
+            Load();
+            return true;
+        }
+        catch (Exception ex) { GD.PrintErr("[MultiplayerTools] Config save: " + ex); return false; }
+        finally { if (File.Exists(temp)) File.Delete(temp); }
+    }
+
+    internal static bool TryParseHotkey(string value, out Key key, out bool ctrl, out bool alt, out bool shift)
+    {
+        key = Key.None; ctrl = alt = shift = false;
+        foreach (string part in value.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)) ctrl = true;
+            else if (part.Equals("Alt", StringComparison.OrdinalIgnoreCase)) alt = true;
+            else if (part.Equals("Shift", StringComparison.OrdinalIgnoreCase)) shift = true;
+            else if (key == Key.None && Enum.TryParse(part, true, out Key parsed) && Enum.IsDefined(parsed)) key = parsed;
+            else return false;
+        }
+        return key != Key.None;
+    }
+
+    internal static bool Matches(InputEventKey input) =>
+        !input.Echo && input.Pressed && TryParseHotkey(ToggleHotkey, out Key key, out bool ctrl, out bool alt, out bool shift)
+        && (input.Keycode == key || input.PhysicalKeycode == key)
+        && input.CtrlPressed == ctrl && input.AltPressed == alt && input.ShiftPressed == shift && !input.MetaPressed;
 }

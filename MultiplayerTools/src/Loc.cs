@@ -83,14 +83,10 @@ namespace MultiplayerTools
             if (_strings != null && _loadedLanguage == lang)
                 return _strings;
 
-            var dict = LoadTableFromRes(lang);
-            if (dict.Count == 0)
-                dict = LoadTableEmbedded(lang);
+            var dict = LoadTableEmbedded(lang);
             if (dict.Count == 0 && lang != "eng")
             {
-                dict = LoadTableFromRes("eng");
-                if (dict.Count == 0)
-                    dict = LoadTableEmbedded("eng");
+                dict = LoadTableEmbedded("eng");
             }
 
             _strings = dict;

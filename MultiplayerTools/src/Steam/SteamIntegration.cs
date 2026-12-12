@@ -72,6 +72,12 @@ namespace MultiplayerTools.Steam
         /// <summary>Get the Steam installation path from registry.</summary>
         internal static string? GetSteamInstallPath()
         {
+            if (!OperatingSystem.IsWindows())
+            {
+                string home = System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile);
+                return new[] { Path.Combine(home, ".steam", "steam"), Path.Combine(home, ".local", "share", "Steam"),
+                    Path.Combine(home, "Library", "Application Support", "Steam") }.FirstOrDefault(Directory.Exists);
+            }
             if (_steamPath != null) return _steamPath;
             try
             {
@@ -90,6 +96,7 @@ namespace MultiplayerTools.Steam
         /// </summary>
         internal static uint? GetCurrentSteamAccountId()
         {
+            if (!OperatingSystem.IsWindows()) return null;
             if (_cachedAccountId.HasValue) return _cachedAccountId;
             try
             {
@@ -118,6 +125,17 @@ namespace MultiplayerTools.Steam
         internal static string? GetCurrentSteamId()
         {
             if (_steamIdCache != null) return _steamIdCache;
+            // Mobile identity must be resolved before any Steam-path early return.
+            if (PlatformInfo.IsMobile)
+            {
+                try
+                {
+                    ulong id = PlatformUtil.GetLocalPlayerId(PlatformUtil.PrimaryPlatform);
+                    if (id > 0) return _steamIdCache = id.ToString(CultureInfo.InvariantCulture);
+                }
+                catch (Exception ex) { GD.PrintErr("[MultiplayerTools] Local player ID: " + ex.Message); }
+                return null;
+            }
             try
             {
                 // Priority 1: Registry ActiveUser (Steam Account ID -> SteamID64)

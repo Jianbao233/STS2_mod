@@ -10,37 +10,32 @@
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <GameDir Condition="'$(GameDir)' == ''">F:\Steam\steamapps\common\Slay the Spire 2</GameDir>
+    <GameDataDir Condition="'$(GameDataDir)' == ''">$(GameDir)\data_sts2_windows_x86_64</GameDataDir>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Lib.Harmony" Version="2.3.3" />
+    <Compile Remove="tests\**\*.cs" />
+    <Compile Remove="src\Core\TemplateApplier.cs;src\Tabs\BackupTab.cs;src\Tabs\CardBrowserPanel.cs;src\Tabs\CharacterTab.cs;src\Tabs\PlayerTab.cs;src\Tabs\SaveTab.cs;src\Tabs\TemplatesTab.cs;src\Tabs\TemplateStorage.cs;src\UI\SteamIdPickerPopup.cs" />
   </ItemGroup>
 
   <ItemGroup>
     <Reference Include="sts2">
-      <HintPath>K:\SteamLibrary\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64\sts2.dll</HintPath>
+      <HintPath>$(GameDataDir)\sts2.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="0Harmony">
-      <HintPath>K:\SteamLibrary\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64\0Harmony.dll</HintPath>
+      <HintPath>$(GameDataDir)\0Harmony.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="GodotSharp">
-      <HintPath>K:\SteamLibrary\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64\GodotSharp.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="GodotSharpEditor">
-      <HintPath>K:\SteamLibrary\steamapps\common\Slay the Spire 2\data_sts2_windows_x86_64\GodotSharpEditor.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="System.Text.Json">
-      <HintPath>C:\Users\Administrator\AppData\Local\Microsoft\dotnet\shared\Microsoft.NETCore.App\9.0.14\System.Text.Json.dll</HintPath>
+      <HintPath>$(GameDataDir)\GodotSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="localization\eng\ui.json" />
-    <EmbeddedResource Include="localization\zho\ui.json" />
+    <EmbeddedResource Include="localization\eng\ui.json" LogicalName="MultiplayerTools.localization.eng.ui.json" />
+    <EmbeddedResource Include="localization\zho\ui.json" LogicalName="MultiplayerTools.localization.zho.ui.json" />
   </ItemGroup>
 </Project>

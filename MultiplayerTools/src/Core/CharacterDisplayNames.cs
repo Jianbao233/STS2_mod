@@ -5,12 +5,13 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Godot;
 using MegaCrit.Sts2.Core.Localization;
+using MegaCrit.Sts2.Core.Models;
 using MultiplayerTools;
 
 namespace MultiplayerTools.Core
 {
     /// <summary>
-    /// Resolves CHARACTER.* IDs to display names: game characters.json → mod player_template.json → embedded ui.json → humanized id.
+    /// Resolves loaded native/mod titles, then legacy templates and embedded fallbacks.
     /// </summary>
     internal static class CharacterDisplayNames
     {
@@ -29,6 +30,18 @@ namespace MultiplayerTools.Core
                 return "???";
 
             string id = characterId.Trim();
+
+            // The loaded game's localization includes framework/mod tables and namespaced IDs.
+            if (LocManager.Instance != null)
+            {
+                try
+                {
+                    var model = ModelDb.GetByIdOrNull<CharacterModel>(ModelId.Deserialize(id));
+                    if (model != null && model.Title.Exists())
+                        return StripRichText(model.Title.GetFormattedText());
+                }
+                catch { /* Missing/unloaded characters still have the legacy fallbacks below. */ }
+            }
 
             if (TryGameTitle(id, out var gameTitle) && !string.IsNullOrEmpty(gameTitle))
                 return StripRichText(gameTitle);
