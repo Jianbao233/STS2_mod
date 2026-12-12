@@ -9,6 +9,7 @@ internal static class RemovePlayerPage
         ToolUi.Heading(parent, "nav.remove_player", "ui.remove_description");
         if (!ToolUi.RequireSave(parent)) return;
         string path = MpSessionState.CurrentSavePath!; string? revision = MpSessionState.CurrentFingerprint;
+        string destination = MpSessionState.CurrentRelativePath;
         var (left, right) = ToolUi.Split(parent); var players = ToolUi.Players(left, includeHost: false);
         ToolUi.Text(right, Loc.Get("ui.remove_card"));
         ToolUi.Text(right, Loc.Get("remove.notice"), false, true);
@@ -21,7 +22,7 @@ internal static class RemovePlayerPage
             int index = players.Selected;
             if (index <= 0) { MpPanel.ShowStatusMessage(Loc.Get("error.host_protected"), SlateTheme.Red); return; }
             NativeDialogs.Confirm(Loc.Get("remove.confirm_title"), Loc.Get("operation.confirm") +
-                $"\n{ToolUi.Destination(path)}\n[{index + 1}]",
+                $"\n{destination}\n{players.GetItemText(index)}",
                 () => ToolUi.Complete(PlayerOpsService.RemovePlayerFull(index, path, revision)));
         }, danger: true);
         action.Disabled = players.Selected < 1; ToolUi.Hint(right, "ui.backup_hint");

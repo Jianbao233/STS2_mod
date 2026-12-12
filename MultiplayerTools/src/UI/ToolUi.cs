@@ -114,12 +114,15 @@ internal static class ToolUi
         string path = $"res://images/packed/character_select/char_select_{entry}.png";
         return ResourceLoader.Exists(path) ? ResourceLoader.Load<Texture2D>(path) : SlateTheme.Icon("crest");
     }
-    internal static OptionButton Players(VBoxContainer parent, bool includeHost = true)
+    internal static OptionButton Players(VBoxContainer parent, bool includeHost = true, int preferred = -1)
     {
         Text(parent, Loc.Get("ui.choose_player"), false, true);
         var picker = new OptionButton { Name = "PlayerSelection", Visible = false, FitToLongestItem = false };
         parent.AddChild(picker);
-        var players = MpSessionState.GetPlayers(); int selected = includeHost ? 0 : players.Count > 1 ? 1 : -1;
+        var players = MpSessionState.GetPlayers();
+        int firstAllowed = includeHost ? 0 : 1;
+        int selected = preferred >= firstAllowed && preferred < players.Count ? preferred :
+            players.Count > firstAllowed ? firstAllowed : -1;
         var buttons = new List<Button>(); var group = new ButtonGroup();
         for (int i = 0; i < players.Count; i++)
         {
@@ -128,7 +131,8 @@ internal static class ToolUi
             string id = p.GetValueOrDefault("net_id")?.ToString() ?? "";
             string characterId = p.GetValueOrDefault("character_id")?.ToString() ?? "";
             string character = CharacterDisplayNames.Resolve(characterId);
-            picker.AddItem(character + " · " + id, i); if (i == 0 && !includeHost) picker.SetItemDisabled(i, true);
+            picker.AddItem($"#{i + 1} {character} · ID {id}", i);
+            if (i == 0 && !includeHost) picker.SetItemDisabled(i, true);
             var button = new Button { Name = "Player_" + i, ToggleMode = true, ButtonGroup = group,
                 Disabled = i == 0 && !includeHost, CustomMinimumSize = new Vector2(0, 82 + Config.UiFontStep * 4),
                 TooltipText = $"[{i + 1}] {character}\nID: {id}" };
@@ -142,8 +146,13 @@ internal static class ToolUi
                 ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCovered });
             var lines = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ShrinkCenter };
             lines.AddThemeConstantOverride("separation", 5); row.AddChild(lines);
-            var title = Label(character + (i == 0 ? "  ·  " + Loc.Get("ui.host") : ""), 16, button.Disabled ? SlateTheme.Muted : null);
-            title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; lines.AddChild(title);
+            var heading = new HBoxContainer();
+            heading.AddThemeConstantOverride("separation", 8); lines.AddChild(heading);
+            var title = Label($"#{i + 1} {character}" + (i == 0 ? "  ·  " + Loc.Get("ui.host") : ""), 16, button.Disabled ? SlateTheme.Muted : null);
+            title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            title.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill; heading.AddChild(title);
+            var identifier = Label("ID " + (id.Length <= 8 ? id : "…" + id[^6..]), 12, button.Disabled ? SlateTheme.Muted : SlateTheme.Accent);
+            identifier.SizeFlagsVertical = Control.SizeFlags.ShrinkCenter; heading.AddChild(identifier);
             var details = Label($"HP {p.GetValueOrDefault("current_hp")} / {p.GetValueOrDefault("max_hp")}    {p.GetValueOrDefault("gold")} G", 12, SlateTheme.Muted);
             details.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; lines.AddChild(details);
             var tick = Icon(button.Disabled ? "lock" : "check", button.Disabled ? SlateTheme.Muted : SlateTheme.Accent, 16);
@@ -157,24 +166,66 @@ internal static class ToolUi
         Hint(parent, includeHost ? "ui.copy_hint" : "ui.host_hint");
         return picker;
     }
-    internal static LineEdit Identity(VBoxContainer parent)
+    internal static LineEdit Identity(VBoxContainer parent, string initialId = "")
     {
         Text(parent, Loc.Get("identity.label"), false, true);
-        var input = new LineEdit { Name = "NewPlayerId", PlaceholderText = Loc.Get("identity.placeholder"), Text = "",
+        var input = new LineEdit { Name = "NewPlayerId", PlaceholderText = Loc.Get("identity.placeholder"), Text = initialId,
             CustomMinimumSize = new Vector2(0, 42), SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
         parent.AddChild(input);
         var picker = new OptionButton { Name = "SteamContactPicker", SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FitToLongestItem = false };
         picker.AddItem(Loc.Get("identity.pick"));
-        var contacts = SteamIntegration.GetLocalFriends();
-        foreach (var contact in contacts) picker.AddItem($"{contact.PersonaName} · {contact.SteamId}");
+        foreach (var contact in SteamIntegration.GetLocalFriends())
+        {
+            picker.AddItem($"{contact.PersonaName} · {contact.SteamId}");
+            picker.SetItemMetadata(picker.ItemCount - 1, contact.SteamId);
+            if (contact.SteamId == initialId) picker.Select(picker.ItemCount - 1);
+        }
         picker.GetPopup().Theme = SlateTheme.Create();
-        picker.ItemSelected += i => { if (i > 0) input.Text = contacts[(int)i - 1].SteamId; };
+        picker.ItemSelected += i =>
+        {
+            if (i <= 0) return;
+            input.Text = picker.GetItemMetadata((int)i).AsString();
+            // Assigning LineEdit.Text bypasses TextChanged, which also owns the add-page draft.
+            input.EmitSignal(LineEdit.SignalName.TextChanged, input.Text);
+        };
+        input.TextChanged += text =>
+        {
+            if (picker.Selected > 0 && picker.GetSelectedMetadata().AsString() != text) picker.Select(0);
+        };
         parent.AddChild(picker); return input;
     }
-    internal static string Destination(string path) => SavePaths.RelativeRunPath(path);
+    internal static bool TryTargetId(LineEdit input, out string id)
+    {
+        id = "";
+        try
+        {
+            ulong target = GameSaveCodec.ParsePlayerId(input.Text);
+            foreach (var player in MpSessionState.GetPlayers().OfType<Dictionary<string, object>>())
+                if (GameSaveCodec.ParsePlayerId(player.GetValueOrDefault("net_id")?.ToString()) == target)
+                    throw new ArgumentException(Loc.Get("add.id_conflict"));
+            id = target.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            MpPanel.ShowStatusMessage("", SlateTheme.Muted);
+            return true;
+        }
+        catch (ArgumentException ex)
+        {
+            MpPanel.ShowStatusMessage(ex.Message, SlateTheme.Red);
+            input.GrabFocus(); input.SelectAll();
+            return false;
+        }
+    }
     internal static void Complete(PlayerOpsService.OperationResult result)
     {
-        if (result.Success) { MpSessionState.ReloadSave(); MpPanel.RefreshCurrentPage(); }
+        if (result.Success)
+        {
+            bool loaded = MpSessionState.ReloadSave();
+            MpPanel.RefreshCurrentPage();
+            if (!loaded)
+            {
+                MpPanel.ShowStatusMessage(result.Message + " " + MpSessionState.LoadError, SlateTheme.Red);
+                return;
+            }
+        }
         MpPanel.ShowStatusMessage(result.Message, result.Success ? SlateTheme.Green : SlateTheme.Red);
     }
 }

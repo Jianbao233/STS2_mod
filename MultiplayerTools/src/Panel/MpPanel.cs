@@ -27,11 +27,16 @@ internal static class MpPanel
         if (!GodotObject.IsInstanceValid(_layer)) Build();
         _layer!.Visible = true;
         Config.Load(); Loc.Reload(); MpSessionState.RefreshProfiles();
-        if (MpSessionState.CurrentSavePath is { } path)
-        {
-            if (File.Exists(path)) MpSessionState.LoadSave(path); else MpSessionState.ClearSave();
-        }
+        ShowStatusMessage("", SlateTheme.Muted);
+        if (MpSessionState.CurrentSavePath is { } path && !MpSessionState.LoadSave(path))
+            ShowStatusMessage(MpSessionState.LoadError, SlateTheme.Red);
         RefreshCurrentPage();
+    }
+    internal static void ResumeAfterDialog()
+    {
+        // A successful operation already refreshed its page. Keep the original controls on cancel or error.
+        if (GodotObject.IsInstanceValid(_layer) && !NativeDialogs.IsOpen && MainMenuGuard.IsMainMenuHomeActive())
+            _layer!.Visible = true;
     }
     internal static void Hide() { if (GodotObject.IsInstanceValid(_layer)) _layer!.Visible = false; }
     internal static void Build()
@@ -129,7 +134,7 @@ internal static class MpPanel
         if (_context != null)
         {
             string? path = MpSessionState.CurrentSavePath;
-            _context.Text = path == null ? Loc.Get("status.no_save") : SavePaths.RelativeRunPath(path).Replace("/saves/current_run_mp.save", "");
+            _context.Text = path == null ? Loc.Get("status.no_save") : MpSessionState.CurrentRelativePath.Replace("/saves/current_run_mp.save", "");
             _context.TooltipText = path ?? "";
         }
         if (_summary != null) _summary.Text = MpSessionState.CurrentSavePath == null ? "" :

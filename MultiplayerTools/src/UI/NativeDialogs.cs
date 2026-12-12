@@ -27,7 +27,10 @@ internal static class NativeDialogs
                 new LocString("main_menu_ui", "ABANDON_RUN_CONFIRMATION.header"),
                 new LocString("main_menu_ui", "GENERIC_POPUP.cancel"),
                 new LocString("main_menu_ui", "GENERIC_POPUP.confirm"));
-            popup.GetNode<NVerticalPopup>("VerticalPopup").SetText(title, body);
+            var vertical = popup.GetNode<NVerticalPopup>("VerticalPopup");
+            // Names from character mods and local file paths are plain text.
+            vertical.GetNode<RichTextLabel>("Description").BbcodeEnabled = false;
+            vertical.SetText(title, body);
             ApplySlate(popup);
             var closed = new TaskCompletionSource<bool>();
             popup.TreeExiting += () => closed.TrySetResult(false);
@@ -39,7 +42,7 @@ internal static class NativeDialogs
         {
             IsOpen = false;
             // Native button callbacks clear the modal container after completing the task.
-            Callable.From(() => { if (MainMenuGuard.IsMainMenuHomeActive()) MpPanel.Show(); }).CallDeferred();
+            Callable.From(MpPanel.ResumeAfterDialog).CallDeferred();
         }
     }
 
